@@ -1,0 +1,1197 @@
+package services
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"strings"
+	"time"
+
+	"github.com/cleaners/cleannow-backend/database"
+	"github.com/cleaners/cleannow-backend/dto"
+	"github.com/cleaners/cleannow-backend/models"
+	"github.com/google/uuid"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+const (
+	PaymentStatusPending  = "pending"
+	PaymentStatusHeld     = "held"
+	PaymentStatusCaptured = "captured"
+	PaymentStatusFailed   = "failed"
+	PaymentStatusRefunded = "refunded"
+)
+
+// TransitionBookingStatus updates a booking status and writes a corresponding status log row.
+func TransitionBookingStatus(tx *gorm.DB, booking *models.Booking, toStatus string, reason string, actor string) error {
+	fromStatus := booking.Status
+	if fromStatus == toStatus {
+		return nil
+	}
+
+	booking.Status = toStatus
+	if err := tx.Save(booking).Error; err != nil {
+		return fmt.Errorf("updating booking status: %w", err)
+	}
+
+	logEntry := &models.BookingStatusLog{
+		BookingID: booking.ID,
+		Actor:     actor,
+		ToStatus:  toStatus,
+		Reason:    &reason,
+	}
+	if fromStatus != "" {
+		logEntry.FromStatus = &fromStatus
+	}
+
+	if err := tx.Create(logEntry).Error; err != nil {
+		return fmt.Errorf("creating booking status log: %w", err)
+	}
+
+	return nil
+}
+
+func normalizeBookingFrequency(freq string) string {
+	return strings.ReplaceAll(strings.TrimSpace(strings.ToLower(freq)), "-", "_")
+}
+
+func normalizeCancellationReason(reason string) string {
+	return strings.TrimSpace(reason)
+}
+
+func normalizeBookingExtras(extras []dto.BookingExtraRequest) []dto.BookingExtraRequest {
+	if len(extras) == 0 {
+		return nil
+	}
+
+	normalized := make([]dto.BookingExtraRequest, 0, len(extras))
+	for _, extra := range extras {
+		if extra.Quantity < 1 {
+			continue
+		}
+		normalized = append(normalized, extra)
+	}
+
+	if len(normalized) == 0 {
+		return nil
+	}
+
+	return normalized
+}
+
+func CreateBooking(clientID uuid.UUID, req dto.CreateBookingRequest) (*dto.BookingDetailResponse, error) {
+	req.Frequency = normalizeBookingFrequency(req.Frequency)
+	req.Extras = normalizeBookingExtras(req.Extras)
+
+	serviceID, err := uuid.Parse(req.ServiceID)
+	if err != nil {
+		return nil, errors.New("invalid service id")
+	}
+	addressID, err := uuid.Parse(req.AddressID)
+	if err != nil {
+		return nil, errors.New("invalid address id")
+	}
+
+	service, err := getActiveService(serviceID)
+	if err != nil {
+		return nil, err
+	}
+
+	if _, err := getClientAddress(clientID, addressID); err != nil {
+		return nil, err
+	}
+
+	scheduledDate, err := time.Parse("2006-01-02", req.ScheduledDate)
+	if err != nil {
+		return nil, errors.New("scheduled_date must be in YYYY-MM-DD format")
+	}
+
+	if strings.TrimSpace(req.ScheduledTime) == "" {
+		return nil, errors.New("scheduled_time is required")
+	}
+
+	_, extrasTotal, bookingExtras, err := buildBookingExtras(serviceID, req.Extras)
+	if err != nil {
+		return nil, err
+	}
+
+	if req.Frequency != "one_time" {
+		snapshots := make([]recurringExtraSnapshot, 0, len(req.Extras))
+		for _, extra := range req.Extras {
+			extraID, _ := uuid.Parse(extra.ServiceExtraID)
+			snapshots = append(snapshots, recurringExtraSnapshot{
+				ServiceExtraID: extraID,
+				Quantity:       extra.Quantity,
+			})
+		}
+
+		extrasSnapshot := "[]"
+		if len(snapshots) > 0 {
+			payload, err := json.Marshal(snapshots)
+			if err != nil {
+				return nil, err
+			}
+			extrasSnapshot = string(payload)
+		}
+
+		series := &models.RecurringSeries{
+			ClientID:           clientID,
+			ServiceID:          serviceID,
+			AddressID:          addressID,
+			Frequency:          req.Frequency,
+			DayOfWeek:          int(scheduledDate.Weekday()),
+			PreferredTime:      req.ScheduledTime,
+			ExtrasSnapshot:     extrasSnapshot,
+			Status:             models.RecurringSeriesStatusActive,
+			NextGenerationDate: scheduledDate,
+		}
+
+		if err := database.DB.Transaction(func(tx *gorm.DB) error {
+			if err := tx.Create(series).Error; err != nil {
+				return err
+			}
+			return GenerateUpcomingBookings(series.ID.String(), GenerateAheadCount, tx)
+		}); err != nil {
+			return nil, fmt.Errorf("creating recurring booking series: %w", err)
+		}
+
+		var booking models.Booking
+		if err := database.DB.Where("recurring_series_id = ? AND scheduled_date = ? AND scheduled_time = ?", series.ID, scheduledDate, req.ScheduledTime).First(&booking).Error; err != nil {
+			return nil, err
+		}
+
+		if err := applyAutopayToBooking(booking.ID, clientID); err != nil {
+			return nil, fmt.Errorf("autopay failed: %w", err)
+		}
+
+		InvokeMatchingEngineAsync(booking.ID)
+		return GetBookingDetail(clientID, booking.ID)
+	}
+
+	booking := &models.Booking{
+		ClientID:      clientID,
+		ServiceID:     serviceID,
+		AddressID:     addressID,
+		Status:        string(dto.BookingStatusDraft),
+		ScheduledDate: scheduledDate,
+		ScheduledTime: req.ScheduledTime,
+		Frequency:     req.Frequency,
+		Notes:         req.Notes,
+		BasePrice:     service.BasePrice,
+		ExtrasTotal:   extrasTotal,
+		PromoDiscount: 0,
+		TotalPrice:    service.BasePrice + extrasTotal,
+	}
+
+	if err := database.DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(booking).Error; err != nil {
+			return err
+		}
+
+		for i := range bookingExtras {
+			bookingExtras[i].BookingID = booking.ID
+			if err := tx.Create(&bookingExtras[i]).Error; err != nil {
+				return err
+			}
+		}
+
+		if err := TransitionBookingStatus(tx, booking, string(dto.BookingStatusDraft), "initial draft booking created", "client"); err != nil {
+			return err
+		}
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("creating booking: %w", err)
+	}
+
+	if err := applyAutopayToBooking(booking.ID, clientID); err != nil {
+		return nil, fmt.Errorf("autopay failed: %w", err)
+	}
+
+	InvokeMatchingEngineAsync(booking.ID)
+	return GetBookingDetail(clientID, booking.ID)
+}
+
+func applyAutopayToBooking(bookingID, clientID uuid.UUID) error {
+	return database.DB.Transaction(func(tx *gorm.DB) error {
+		var booking models.Booking
+		if err := tx.First(&booking, "id = ?", bookingID).Error; err != nil {
+			return err
+		}
+
+		paymentMethod, err := getOrCreateAutopayMethod(tx, clientID)
+		if err != nil {
+			return err
+		}
+
+		payment := &models.Payment{
+			BookingID:       booking.ID,
+			ClientID:        clientID,
+			PaymentMethodID: paymentMethod.ID,
+			Amount:          booking.TotalPrice,
+			Status:          PaymentStatusHeld,
+			Provider:        "autopay",
+		}
+		if err := tx.Create(payment).Error; err != nil {
+			return err
+		}
+
+		if err := incrementClientTotalSpent(tx, clientID, payment.Amount); err != nil {
+			return err
+		}
+
+		booking.PaymentID = &payment.ID
+		if err := tx.Save(&booking).Error; err != nil {
+			return err
+		}
+
+		if err := TransitionBookingStatus(tx, &booking, string(dto.BookingStatusPaymentHeld), "autopay payment held", "system"); err != nil {
+			return err
+		}
+		if err := TransitionBookingStatus(tx, &booking, string(dto.BookingStatusMatching), "autopay matching triggered", "system"); err != nil {
+			return err
+		}
+		return nil
+	})
+}
+
+func getOrCreateAutopayMethod(tx *gorm.DB, clientID uuid.UUID) (*models.PaymentMethod, error) {
+	var method models.PaymentMethod
+	if err := tx.Where("user_id = ? AND provider = ?", clientID, "autopay").First(&method).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			last4 := "AUTO"
+			method = models.PaymentMethod{
+				UserID:        clientID,
+				Provider:      "autopay",
+				ProviderToken: "autopay",
+				Last4:         &last4,
+				IsDefault:     true,
+			}
+			if err := tx.Create(&method).Error; err != nil {
+				return nil, err
+			}
+			return &method, nil
+		}
+		return nil, err
+	}
+	return &method, nil
+}
+
+func getActiveService(serviceID uuid.UUID) (*models.Service, error) {
+	var service models.Service
+	if err := database.DB.Where("id = ? AND is_active = ?", serviceID, true).First(&service).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, errors.New("service not found")
+		}
+		return nil, err
+	}
+	return &service, nil
+}
+
+func getClientAddress(clientID, addressID uuid.UUID) (*models.Address, error) {
+	var address models.Address
+	if err := database.DB.Where("id = ? AND user_id = ?", addressID, clientID).First(&address).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, errors.New("address not found")
+		}
+		return nil, err
+	}
+	return &address, nil
+}
+
+func buildBookingExtras(serviceID uuid.UUID, extrasReq []dto.BookingExtraRequest) ([]models.ServiceExtra, int64, []models.BookingExtra, error) {
+	if len(extrasReq) == 0 {
+		return nil, 0, nil, nil
+	}
+
+	serviceExtraIDs := make([]uuid.UUID, 0, len(extrasReq))
+	quantities := make(map[uuid.UUID]int)
+	for _, item := range extrasReq {
+		extraID, err := uuid.Parse(item.ServiceExtraID)
+		if err != nil {
+			return nil, 0, nil, errors.New("invalid service_extra_id")
+		}
+		serviceExtraIDs = append(serviceExtraIDs, extraID)
+		quantities[extraID] = item.Quantity
+	}
+
+	var extras []models.ServiceExtra
+	if err := database.DB.Where("id IN ? AND service_id = ? AND is_active = ?", serviceExtraIDs, serviceID, true).
+		Find(&extras).Error; err != nil {
+		return nil, 0, nil, err
+	}
+
+	if len(extras) != len(extrasReq) {
+		return nil, 0, nil, errors.New("one or more extras are invalid for this service")
+	}
+
+	var extrasTotal int64
+	bookingExtras := make([]models.BookingExtra, 0, len(extras))
+	for _, extra := range extras {
+		qty := quantities[extra.ID]
+		extrasTotal += extra.Price * int64(qty)
+		bookingExtras = append(bookingExtras, models.BookingExtra{
+			ServiceExtraID: extra.ID,
+			Quantity:       qty,
+			PriceAtBooking: extra.Price,
+		})
+	}
+
+	return extras, extrasTotal, bookingExtras, nil
+}
+
+func CalculateBookingPrice(clientID, bookingID uuid.UUID) (*dto.CalculatePriceResponse, error) {
+	booking, err := getBookingForClient(clientID, bookingID)
+	if err != nil {
+		return nil, err
+	}
+
+	extras, err := getBookingExtras(bookingID)
+	if err != nil {
+		return nil, err
+	}
+
+	extrasTotal := CalculateExtrasTotal(extras)
+	breakdown := CalculateBookingTotals(booking.BasePrice, extrasTotal, booking.PromoDiscount)
+
+	booking.ExtrasTotal = extrasTotal
+	booking.TotalPrice = breakdown.TotalPrice
+	if err := database.DB.Save(booking).Error; err != nil {
+		return nil, fmt.Errorf("saving recalculated price: %w", err)
+	}
+
+	return &breakdown, nil
+}
+
+func ApplyPromo(clientID, bookingID uuid.UUID, promoCode string) (*dto.CalculatePriceResponse, error) {
+	booking, err := getBookingForClient(clientID, bookingID)
+	if err != nil {
+		return nil, err
+	}
+
+	if promoCode == "" {
+		return nil, errors.New("promo code cannot be empty")
+	}
+
+	discount, err := ApplyPromoCode(promoCode, booking.BasePrice+booking.ExtrasTotal)
+	if err != nil {
+		return nil, err
+	}
+
+	booking.PromoDiscount = discount
+	booking.TotalPrice = booking.BasePrice + booking.ExtrasTotal - discount
+	if booking.TotalPrice < 0 {
+		booking.TotalPrice = 0
+	}
+	if err := database.DB.Save(booking).Error; err != nil {
+		return nil, fmt.Errorf("applying promo: %w", err)
+	}
+
+	breakdown := CalculateBookingTotals(booking.BasePrice, booking.ExtrasTotal, booking.PromoDiscount)
+	return &breakdown, nil
+}
+
+func PayBooking(clientID, bookingID, paymentMethodID uuid.UUID) (*dto.BookingDetailResponse, error) {
+	booking, err := getBookingForClient(clientID, bookingID)
+	if err != nil {
+		return nil, err
+	}
+
+	if booking.Status != string(dto.BookingStatusDraft) && booking.Status != string(dto.BookingStatusPendingPayment) {
+		return nil, errors.New("booking is not in a payable state")
+	}
+
+	paymentMethod, err := getPaymentMethodForClient(clientID, paymentMethodID)
+	if err != nil {
+		return nil, err
+	}
+
+	payment := &models.Payment{
+		BookingID:       booking.ID,
+		ClientID:        clientID,
+		PaymentMethodID: paymentMethod.ID,
+		Amount:          booking.TotalPrice,
+		Status:          PaymentStatusHeld,
+		Provider:        paymentMethod.Provider,
+	}
+
+	err = database.DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(payment).Error; err != nil {
+			return err
+		}
+
+		if err := incrementClientTotalSpent(tx, clientID, payment.Amount); err != nil {
+			return err
+		}
+
+		booking.PaymentID = &payment.ID
+		if err := tx.Save(booking).Error; err != nil {
+			return err
+		}
+
+		if err := TransitionBookingStatus(tx, booking, string(dto.BookingStatusPaymentHeld), "payment held", "client"); err != nil {
+			return err
+		}
+
+		InvokeMatchingEngineAsync(booking.ID)
+
+		if err := TransitionBookingStatus(tx, booking, string(dto.BookingStatusMatching), "matching triggered", "system"); err != nil {
+			return err
+		}
+
+		return nil
+	})
+
+	if err != nil {
+		return nil, fmt.Errorf("processing payment: %w", err)
+	}
+
+	return GetBookingDetail(clientID, booking.ID)
+}
+
+func incrementClientTotalSpent(tx *gorm.DB, clientID uuid.UUID, amount int64) error {
+	if amount <= 0 {
+		return nil
+	}
+
+	var profile models.ClientProfile
+	err := tx.Where("user_id = ?", clientID).First(&profile).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			profile = models.ClientProfile{UserID: clientID, TotalSpent: amount}
+			return tx.Create(&profile).Error
+		}
+		return fmt.Errorf("fetching client profile for spend update: %w", err)
+	}
+
+	return tx.Model(&profile).UpdateColumn("total_spent", gorm.Expr("total_spent + ?", amount)).Error
+}
+
+func InvokeMatchingEngineAsync(bookingID uuid.UUID) {
+	// Delegate to the real matching engine implementation in matching_service.go
+	// Call TriggerMatchingEngineByID in a goroutine to avoid blocking the transaction.
+	go func(id uuid.UUID) {
+		if cnt, err := TriggerMatchingEngineByID(id.String()); err != nil {
+			log.Printf("matching engine error for booking=%s: %v", id, err)
+		} else {
+			log.Printf("matching engine notified %d cleaners for booking=%s", cnt, id)
+		}
+	}(bookingID)
+}
+
+func getPaymentMethodForClient(clientID, paymentMethodID uuid.UUID) (*models.PaymentMethod, error) {
+	var method models.PaymentMethod
+	if err := database.DB.Where("id = ? AND user_id = ?", paymentMethodID, clientID).First(&method).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, errors.New("payment method not found")
+		}
+		return nil, err
+	}
+	return &method, nil
+}
+
+func getBookingForClient(clientID, bookingID uuid.UUID) (*models.Booking, error) {
+	var booking models.Booking
+	if err := database.DB.Where("id = ? AND client_id = ?", bookingID, clientID).First(&booking).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, errors.New("booking not found")
+		}
+		return nil, err
+	}
+	return &booking, nil
+}
+
+func getBookingExtras(bookingID uuid.UUID) ([]models.BookingExtra, error) {
+	var extras []models.BookingExtra
+	if err := database.DB.Where("booking_id = ?", bookingID).Find(&extras).Error; err != nil {
+		return nil, err
+	}
+	return extras, nil
+}
+
+func bookingStatusesForFilter(statusFilter string) []string {
+	switch strings.ToLower(strings.TrimSpace(statusFilter)) {
+	case "upcoming":
+		return []string{
+			string(dto.BookingStatusDraft),
+			string(dto.BookingStatusPendingPayment),
+			string(dto.BookingStatusPaymentHeld),
+			string(dto.BookingStatusMatching),
+			string(dto.BookingStatusNotified),
+			string(dto.BookingStatusUnassignedAdminEsc),
+			string(dto.BookingStatusConfirmed),
+			string(dto.BookingStatusOnTheWay),
+			string(dto.BookingStatusInProgress),
+		}
+	case "active":
+		return []string{
+			string(dto.BookingStatusConfirmed),
+			string(dto.BookingStatusOnTheWay),
+			string(dto.BookingStatusInProgress),
+			string(dto.BookingStatusReviewing),
+			string(dto.BookingStatusDisputed),
+		}
+	case "past":
+		return []string{string(dto.BookingStatusCompleted), string(dto.BookingStatusReviewing), string(dto.BookingStatusReviewed)}
+	case "cancelled":
+		return []string{string(dto.BookingStatusCancelledFullRefund), string(dto.BookingStatusCancelledWithFee), string(dto.BookingStatusBookingExpired)}
+	default:
+		return nil
+	}
+}
+
+func ListBookings(clientID uuid.UUID, statusFilter string, page, limit int) (*dto.BookingListResponse, error) {
+	query := database.DB.Model(&models.Booking{}).Where("client_id = ?", clientID)
+	if statusFilter != "" {
+		if vals := bookingStatusesForFilter(statusFilter); len(vals) > 0 {
+			query = query.Where("status IN ?", vals)
+		}
+	}
+
+	var total int64
+	if err := query.Count(&total).Error; err != nil {
+		return nil, fmt.Errorf("counting bookings: %w", err)
+	}
+
+	if page < 1 {
+		page = 1
+	}
+	if limit <= 0 {
+		limit = 20
+	}
+
+	var bookings []models.Booking
+	if err := query.Order("created_at DESC").Limit(limit).Offset((page - 1) * limit).Find(&bookings).Error; err != nil {
+		return nil, fmt.Errorf("listing bookings: %w", err)
+	}
+
+	items := make([]dto.BookingListItem, 0, len(bookings))
+	for _, booking := range bookings {
+		serviceName, _ := getServiceName(booking.ServiceID)
+		items = append(items, dto.BookingListItem{
+			ID:            booking.ID.String(),
+			ServiceName:   serviceName,
+			ScheduledDate: booking.ScheduledDate.Format("2006-01-02"),
+			ScheduledTime: booking.ScheduledTime,
+			Status:        booking.Status,
+			TotalPrice:    booking.TotalPrice,
+		})
+	}
+
+	totalPages := int((total + int64(limit) - 1) / int64(limit))
+	return &dto.BookingListResponse{
+		Items: items,
+		Meta: dto.BookingPaginationMeta{
+			Total:      total,
+			Page:       page,
+			Limit:      limit,
+			TotalPages: totalPages,
+		},
+	}, nil
+}
+
+func getServiceName(serviceID uuid.UUID) (string, error) {
+	var service models.Service
+	if err := database.DB.Select("name").First(&service, "id = ?", serviceID).Error; err != nil {
+		return "", err
+	}
+	return service.Name, nil
+}
+
+func GetBookingDetail(clientID, bookingID uuid.UUID) (*dto.BookingDetailResponse, error) {
+	booking, err := getBookingForClient(clientID, bookingID)
+	if err != nil {
+		return nil, err
+	}
+
+	serviceName, err := getServiceName(booking.ServiceID)
+	if err != nil {
+		return nil, err
+	}
+
+	address, err := getClientAddress(clientID, booking.AddressID)
+	if err != nil {
+		return nil, err
+	}
+
+	extras, err := getBookingExtraResponses(booking.ID)
+	if err != nil {
+		return nil, err
+	}
+
+	var paymentID *string
+	if booking.PaymentID != nil {
+		id := booking.PaymentID.String()
+		paymentID = &id
+	}
+
+	var cleanerID *string
+	var cleanerSummary *dto.BookingCleanerSummary
+	if booking.CleanerID != nil {
+		id := booking.CleanerID.String()
+		cleanerID = &id
+
+		summary, err := getBookingCleanerSummary(*booking.CleanerID)
+		if err != nil {
+			// don't fail the whole booking-detail call over a cleaner-summary hiccup —
+			// the client still gets cleaner_id and can fall back to it
+			log.Printf("could not load cleaner summary for booking=%s cleaner=%s: %v", booking.ID, *booking.CleanerID, err)
+		} else {
+			cleanerSummary = summary
+		}
+	}
+
+	return &dto.BookingDetailResponse{
+		ID:          booking.ID.String(),
+		Status:      booking.Status,
+		ServiceName: serviceName,
+		Address: dto.AddressResponse{
+			ID:           address.ID.String(),
+			Label:        address.Label,
+			AddressLine1: address.AddressLine1,
+			AddressLine2: address.AddressLine2,
+			City:         address.City,
+			State:        address.State,
+			PostalCode:   address.PostalCode,
+			Country:      address.Country,
+			Lat:          address.Lat,
+			Lng:          address.Lng,
+			IsDefault:    address.IsDefault,
+			CreatedAt:    address.CreatedAt,
+			UpdatedAt:    address.UpdatedAt,
+		},
+		ScheduledDate: booking.ScheduledDate.Format("2006-01-02"),
+		ScheduledTime: booking.ScheduledTime,
+		Frequency:     booking.Frequency,
+		Notes:         booking.Notes,
+		BasePrice:     booking.BasePrice,
+		ExtrasTotal:   booking.ExtrasTotal,
+		PromoDiscount: booking.PromoDiscount,
+		TotalPrice:    booking.TotalPrice,
+		Extras:        extras,
+		PaymentID:     paymentID,
+		CleanerID:     cleanerID,
+		Cleaner:       cleanerSummary,
+	}, nil
+}
+
+func getBookingExtraResponses(bookingID uuid.UUID) ([]dto.BookingExtraResponse, error) {
+	type extraRow struct {
+		ID             uuid.UUID
+		ServiceExtraID uuid.UUID
+		Name           string
+		Quantity       int
+		PriceAtBooking int64
+	}
+
+	var rows []extraRow
+	if err := database.DB.Table("booking_extras").Select("booking_extras.id, booking_extras.service_extra_id, service_extras.name, booking_extras.quantity, booking_extras.price_at_booking").
+		Joins("JOIN service_extras ON service_extras.id = booking_extras.service_extra_id").
+		Where("booking_extras.booking_id = ?", bookingID).
+		Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+
+	result := make([]dto.BookingExtraResponse, 0, len(rows))
+	for _, row := range rows {
+		result = append(result, dto.BookingExtraResponse{
+			ID:             row.ID.String(),
+			ServiceExtraID: row.ServiceExtraID.String(),
+			Name:           row.Name,
+			Quantity:       row.Quantity,
+			PriceAtBooking: row.PriceAtBooking,
+		})
+	}
+	return result, nil
+}
+
+func GetBookingTracking(clientID, bookingID uuid.UUID) (*dto.BookingTrackingResponse, error) {
+	booking, err := getBookingForClient(clientID, bookingID)
+	if err != nil {
+		return nil, err
+	}
+
+	if booking.Status != string(dto.BookingStatusOnTheWay) && booking.Status != string(dto.BookingStatusInProgress) {
+		return &dto.BookingTrackingResponse{
+			Trackable: false,
+			Reason:    "Cleaner not yet on the way",
+		}, nil
+	}
+
+	if booking.CleanerID == nil {
+		return &dto.BookingTrackingResponse{
+			Trackable: false,
+			Reason:    "cleaner not assigned",
+		}, nil
+	}
+
+	var loc models.CleanerLocation
+	if err := database.DB.Where("cleaner_id = ?", booking.CleanerID).First(&loc).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return &dto.BookingTrackingResponse{
+				Trackable: false,
+				Reason:    "cleaner location unavailable",
+			}, nil
+		}
+		return nil, err
+	}
+
+	return &dto.BookingTrackingResponse{
+		Trackable: true,
+		Reason:    "tracking available",
+		Lat:       &loc.Lat,
+		Lng:       &loc.Lng,
+	}, nil
+}
+
+func ModifyBooking(clientID, bookingID uuid.UUID, req dto.ModifyBookingRequest) (*dto.BookingDetailResponse, error) {
+	booking, err := getBookingForClient(clientID, bookingID)
+	if err != nil {
+		return nil, err
+	}
+
+	revisionTime, err := combineScheduledDateTime(booking.ScheduledDate, booking.ScheduledTime)
+	if err != nil {
+		return nil, err
+	}
+	if time.Until(revisionTime) < 24*time.Hour {
+		return nil, errors.New("booking may only be modified more than 24 hours before scheduled time")
+	}
+
+	updates := map[string]interface{}{}
+	if req.ScheduledDate != nil {
+		scheduledDate, err := time.Parse("2006-01-02", *req.ScheduledDate)
+		if err != nil {
+			return nil, errors.New("scheduled_date must be in YYYY-MM-DD format")
+		}
+		updates["scheduled_date"] = scheduledDate
+	}
+	if req.ScheduledTime != nil {
+		if strings.TrimSpace(*req.ScheduledTime) == "" {
+			return nil, errors.New("scheduled_time cannot be empty")
+		}
+		updates["scheduled_time"] = *req.ScheduledTime
+	}
+	if req.AddressID != nil {
+		addressID, err := uuid.Parse(*req.AddressID)
+		if err != nil {
+			return nil, errors.New("invalid address id")
+		}
+		if _, err := getClientAddress(clientID, addressID); err != nil {
+			return nil, err
+		}
+		updates["address_id"] = addressID
+	}
+
+	if len(updates) > 0 {
+		if err := database.DB.Model(booking).Updates(updates).Error; err != nil {
+			return nil, fmt.Errorf("updating booking: %w", err)
+		}
+	}
+
+	if len(req.AddExtras) > 0 {
+		if err := addExtrasToBooking(booking, req.AddExtras); err != nil {
+			return nil, err
+		}
+	}
+
+	return GetBookingDetail(clientID, booking.ID)
+}
+
+// addExtrasToBooking appends new extras to a booking without ever removing or
+// duplicating existing ones. Any requested extra already attached to the
+// booking is silently skipped — extras are additive-only by design.
+func addExtrasToBooking(booking *models.Booking, req []dto.BookingExtraRequest) error {
+	normalized := normalizeBookingExtras(req)
+	if len(normalized) == 0 {
+		return nil
+	}
+
+	var existing []models.BookingExtra
+	if err := database.DB.Where("booking_id = ?", booking.ID).Find(&existing).Error; err != nil {
+		return fmt.Errorf("loading existing extras: %w", err)
+	}
+	alreadyAdded := make(map[uuid.UUID]bool, len(existing))
+	for _, e := range existing {
+		alreadyAdded[e.ServiceExtraID] = true
+	}
+
+	toAdd := make([]dto.BookingExtraRequest, 0, len(normalized))
+	for _, item := range normalized {
+		extraID, err := uuid.Parse(item.ServiceExtraID)
+		if err != nil {
+			return errors.New("invalid service_extra_id")
+		}
+		if alreadyAdded[extraID] {
+			continue
+		}
+		toAdd = append(toAdd, item)
+	}
+
+	if len(toAdd) == 0 {
+		return nil
+	}
+
+	_, addedTotal, bookingExtras, err := buildBookingExtras(booking.ServiceID, toAdd)
+	if err != nil {
+		return err
+	}
+
+	return database.DB.Transaction(func(tx *gorm.DB) error {
+		for i := range bookingExtras {
+			bookingExtras[i].BookingID = booking.ID
+			if err := tx.Create(&bookingExtras[i]).Error; err != nil {
+				return err
+			}
+		}
+
+		booking.ExtrasTotal += addedTotal
+		booking.TotalPrice = booking.BasePrice + booking.ExtrasTotal - booking.PromoDiscount
+		if booking.TotalPrice < 0 {
+			booking.TotalPrice = 0
+		}
+		if err := tx.Save(booking).Error; err != nil {
+			return fmt.Errorf("updating booking totals: %w", err)
+		}
+		return nil
+	})
+}
+
+// GetBookingAvailableExtras returns the full extras catalog for a booking's
+// service, with each item flagged as already-added (locked, non-removable
+// on the client) or available to add.
+func GetBookingAvailableExtras(clientID, bookingID uuid.UUID) (*dto.BookingAvailableExtrasResponse, error) {
+	booking, err := getBookingForClient(clientID, bookingID)
+	if err != nil {
+		return nil, err
+	}
+
+	var catalog []models.ServiceExtra
+	if err := database.DB.Where("service_id = ? AND is_active = ?", booking.ServiceID, true).
+		Order("name").Find(&catalog).Error; err != nil {
+		return nil, fmt.Errorf("loading service extras: %w", err)
+	}
+
+	var existing []models.BookingExtra
+	if err := database.DB.Where("booking_id = ?", booking.ID).Find(&existing).Error; err != nil {
+		return nil, fmt.Errorf("loading booking extras: %w", err)
+	}
+	addedQty := make(map[uuid.UUID]int, len(existing))
+	for _, e := range existing {
+		addedQty[e.ServiceExtraID] = e.Quantity
+	}
+
+	items := make([]dto.BookingExtraOptionItem, 0, len(catalog))
+	for _, extra := range catalog {
+		qty, isAdded := addedQty[extra.ID]
+		items = append(items, dto.BookingExtraOptionItem{
+			ServiceExtraID: extra.ID.String(),
+			Name:           extra.Name,
+			Price:          extra.Price,
+			Added:          isAdded,
+			Quantity:       qty,
+		})
+	}
+
+	return &dto.BookingAvailableExtrasResponse{
+		BookingID: booking.ID.String(),
+		ServiceID: booking.ServiceID.String(),
+		Extras:    items,
+	}, nil
+}
+
+func CancelBooking(clientID, bookingID uuid.UUID, reason string) (*models.Refund, error) {
+	booking, err := getBookingForClient(clientID, bookingID)
+	if err != nil {
+		return nil, err
+	}
+
+	normalizedReason := normalizeCancellationReason(reason)
+	if normalizedReason == "" {
+		return nil, errors.New("cancellation reason is required")
+	}
+
+	canCancel, newStatus, refundAmount, feeDeducted, cancellationReason, err := EvaluateCancellation(booking)
+	if err != nil {
+		return nil, err
+	}
+	if !canCancel {
+		return nil, errors.New(cancellationReason)
+	}
+
+	var refund *models.Refund
+	err = database.DB.Transaction(func(tx *gorm.DB) error {
+		if err := TransitionBookingStatus(tx, booking, newStatus, normalizedReason, "client"); err != nil {
+			return err
+		}
+
+		refund = &models.Refund{
+			BookingID:   booking.ID,
+			PaymentID:   uuid.Nil,
+			Amount:      refundAmount,
+			FeeDeducted: feeDeducted,
+			Reason:      normalizedReason,
+			Status:      "pending",
+		}
+		if booking.PaymentID != nil {
+			refund.PaymentID = *booking.PaymentID
+		}
+		if refund.PaymentID == uuid.Nil {
+			return errors.New("no payment found to refund")
+		}
+		if err := tx.Create(refund).Error; err != nil {
+			return err
+		}
+		return nil
+	})
+
+	if err != nil {
+		return nil, fmt.Errorf("cancelling booking: %w", err)
+	}
+
+	return refund, nil
+}
+
+func bookingStatusAfterReview(status string) (string, bool) {
+	switch strings.ToUpper(strings.TrimSpace(status)) {
+	case string(dto.BookingStatusReviewing), string(dto.BookingStatusReviewed):
+		return string(dto.BookingStatusCompleted), true
+	default:
+		return "", false
+	}
+}
+
+func ReviewBooking(clientID, bookingID uuid.UUID, req dto.ReviewBookingRequest) (*models.Review, error) {
+	booking, err := getBookingForClient(clientID, bookingID)
+	if err != nil {
+		return nil, err
+	}
+
+	nextStatus, ok := bookingStatusAfterReview(booking.Status)
+	if !ok {
+		return nil, errors.New("booking can only be reviewed after completion")
+	}
+
+	var existing models.Review
+	if err := database.DB.Where("booking_id = ?", booking.ID).First(&existing).Error; err == nil {
+		return nil, errors.New("booking has already been reviewed")
+	} else if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, err
+	}
+
+	review := &models.Review{
+		BookingID: booking.ID,
+		ClientID:  clientID,
+		CleanerID: uuid.Nil,
+		Rating:    req.Rating,
+		Comment:   req.Comment,
+	}
+
+	err = database.DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(review).Error; err != nil {
+			return err
+		}
+		return TransitionBookingStatus(tx, booking, nextStatus, "booking reviewed", "client")
+	})
+
+	if err != nil {
+		return nil, fmt.Errorf("reviewing booking: %w", err)
+	}
+
+	return review, nil
+}
+
+func GetBookingJobProgress(clientID, bookingID uuid.UUID) (*dto.BookingJobProgressResponse, error) {
+	booking, err := getBookingForClient(clientID, bookingID)
+	if err != nil {
+		return nil, err
+	}
+
+	var service models.Service
+	if err := database.DB.First(&service, "id = ?", booking.ServiceID).Error; err != nil {
+		return nil, fmt.Errorf("loading service: %w", err)
+	}
+
+	extras, err := getBookingExtraSummaries(booking.ID)
+	if err != nil {
+		return nil, fmt.Errorf("loading extras: %w", err)
+	}
+
+	checklistRaw, err := getJobChecklist(booking.ID, service.Name, extras)
+	if err != nil {
+		return nil, fmt.Errorf("loading checklist: %w", err)
+	}
+
+	photosRaw, err := getJobPhotos(booking.ID)
+	if err != nil {
+		return nil, fmt.Errorf("loading photos: %w", err)
+	}
+
+	checklist := make([]dto.JobProgressTask, 0, len(checklistRaw))
+	for _, item := range checklistRaw {
+		task := dto.JobProgressTask{
+			ID:       fmt.Sprintf("%v", item["item_key"]),
+			Label:    fmt.Sprintf("%v", item["label"]),
+			Done:     asBool(item["done"]),
+			Approved: asBool(item["approved"]),
+			Disputed: asBool(item["disputed"]),
+		}
+		if reason, ok := item["dispute_reason"].(string); ok && reason != "" {
+			task.DisputeReason = &reason
+		}
+		checklist = append(checklist, task)
+	}
+
+	photos := make([]dto.JobProgressPhoto, 0, len(photosRaw))
+	for _, p := range photosRaw {
+		photo := dto.JobProgressPhoto{
+			ID:        fmt.Sprintf("%v", p["id"]),
+			FileURL:   fmt.Sprintf("%v", p["file_url"]),
+			MediaType: fmt.Sprintf("%v", p["media_type"]),
+		}
+		if note, ok := p["note"].(*string); ok && note != nil {
+			photo.Note = note
+		}
+		if uploadedAt, ok := p["uploaded_at"].(time.Time); ok {
+			photo.UploadedAt = uploadedAt.Format(time.RFC3339)
+		}
+		photos = append(photos, photo)
+	}
+
+	return &dto.BookingJobProgressResponse{
+		BookingID: booking.ID.String(),
+		Status:    booking.Status,
+		Checklist: checklist,
+		Photos:    photos,
+	}, nil
+}
+
+func asBool(v interface{}) bool {
+	b, _ := v.(bool)
+	return b
+}
+
+func DisputeBookingTask(clientID, bookingID uuid.UUID, itemKey, reason string) (*dto.BookingJobProgressResponse, error) {
+	booking, err := getBookingForClient(clientID, bookingID)
+	if err != nil {
+		return nil, err
+	}
+	if booking.Status != string(dto.BookingStatusReviewing) {
+		return nil, errors.New("booking is not awaiting review")
+	}
+
+	err = database.DB.Transaction(func(tx *gorm.DB) error {
+		now := time.Now()
+		res := tx.Model(&models.JobProgressItem{}).
+			Where("booking_id = ? AND item_key = ?", booking.ID, itemKey).
+			Updates(map[string]interface{}{
+				"completed":      false,
+				"approved":       false,
+				"disputed":       true,
+				"dispute_reason": reason,
+				"disputed_at":    now,
+			})
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return errors.New("task not found for this booking")
+		}
+
+		if err := TransitionBookingStatus(tx, booking, string(dto.BookingStatusDisputed), "client flagged a task for review", "client"); err != nil {
+			return err
+		}
+
+		if booking.CleanerID != nil {
+			if err := DispatchNotification(DispatchParams{
+				UserID:    booking.CleanerID.String(),
+				EventType: "job.task_disputed",
+				Title:     "A task needs another look",
+				Body:      fmt.Sprintf("Your client asked for one more pass: \"%s\". Fix it up and mark it done again whenever you're ready.", reason),
+				Data: map[string]interface{}{
+					"booking_id": booking.ID.String(),
+					"item_key":   itemKey,
+					"reason":     reason,
+				},
+			}, tx); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("disputing task: %w", err)
+	}
+
+	return GetBookingJobProgress(clientID, bookingID)
+}
+
+// ApproveBookingCompletion finalizes a booking after client review: it captures the
+// held payment (moving cleaner earnings from pending -> available balance) and
+// transitions the booking to REVIEWED. This is the only path that captures a payment,
+// so it must be strict about starting state and must run as a single locked transaction
+// to prevent double-capture from concurrent or duplicate requests.
+func ApproveBookingCompletion(clientID, bookingID uuid.UUID) error {
+	return database.DB.Transaction(func(tx *gorm.DB) error {
+		// Lock the booking row for the duration of this transaction so a concurrent
+		// duplicate request (double-tap, retry, replay) cannot race past the status check.
+		var booking models.Booking
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("id = ? AND client_id = ?", bookingID, clientID).
+			First(&booking).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return errors.New("booking not found")
+			}
+			return err
+		}
+
+		if booking.Status != string(dto.BookingStatusReviewing) {
+			return errors.New("booking is not awaiting review")
+		}
+
+		if booking.PaymentID == nil {
+			return errors.New("booking has no associated payment")
+		}
+
+		// Lock the payment row too — this is the row that actually gets captured.
+		var payment models.Payment
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("id = ? AND booking_id = ?", *booking.PaymentID, booking.ID).
+			First(&payment).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return errors.New("payment not found for booking")
+			}
+			return err
+		}
+
+		// Guard against double-capture: only a payment that is currently HELD may be
+		// captured here. If it's already captured, refunded, or failed, refuse rather
+		// than silently re-processing money that's already been accounted for.
+		if payment.Status != PaymentStatusHeld {
+			return fmt.Errorf("payment is not in a capturable state (current: %s)", payment.Status)
+		}
+
+		if payment.ClientID != clientID {
+			return errors.New("payment does not belong to this client")
+		}
+
+		if payment.Amount != booking.TotalPrice {
+			// Defensive integrity check: the captured amount must match what the
+			// booking was actually priced at. A mismatch here indicates data
+			// corruption or tampering and must hard-fail rather than proceed.
+			return errors.New("payment amount does not match booking total; refusing to capture")
+		}
+
+		payment.Status = PaymentStatusCaptured
+		if err := tx.Save(&payment).Error; err != nil {
+			return fmt.Errorf("capturing payment: %w", err)
+		}
+
+		if err := TransitionBookingStatus(tx, &booking, string(dto.BookingStatusReviewed), "client approved completed work", "client"); err != nil {
+			return err
+		}
+
+		return nil
+	})
+}

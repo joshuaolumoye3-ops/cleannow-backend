@@ -1,0 +1,121 @@
+package services
+
+import (
+	"fmt"
+	"math"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/cleaners/cleannow-backend/database"
+	"github.com/cleaners/cleannow-backend/dto"
+	"github.com/cleaners/cleannow-backend/models"
+	"github.com/google/uuid"
+)
+
+// EvaluateCancellation determines whether a booking may be cancelled and which status it should use.
+// The policy is intentionally simple here; a real product would make this configurable.
+func EvaluateCancellation(booking *models.Booking) (canCancel bool, cancelStatus string, refundAmount int64, feeDeducted int64, reason string, err error) {
+	if booking.Status == string(dto.BookingStatusInProgress) || booking.Status == string(dto.BookingStatusCompleted) || booking.Status == string(dto.BookingStatusReviewed) {
+		return false, "", 0, 0, "booking cannot be cancelled at this stage", nil
+	}
+
+	if booking.Status != string(dto.BookingStatusPaymentHeld) && booking.Status != string(dto.BookingStatusMatching) && booking.Status != string(dto.BookingStatusConfirmed) {
+		return false, "", 0, 0, "booking is not eligible for client cancellation", nil
+	}
+
+	scheduledAt, err := combineScheduledDateTime(booking.ScheduledDate, booking.ScheduledTime)
+	if err != nil {
+		return false, "", 0, 0, "invalid scheduled time", err
+	}
+
+	timeUntil := scheduledAt.Sub(time.Now())
+	settings, err := FetchOrCreatePlatformSettings(nil)
+	if err != nil {
+		return false, "", 0, 0, "failed to load cancellation settings", err
+	}
+
+	earlyWindowHours := settings.EarlyCancellationWindowHours
+	if earlyWindowHours <= 0 {
+		earlyWindowHours = settings.FreeCancellationWindowHours
+	}
+	if earlyWindowHours <= 0 {
+		earlyWindowHours = settings.CancellationFullRefundHours
+	}
+	if earlyWindowHours <= 0 {
+		earlyWindowHours = 24
+	}
+
+	lateWindowHours := settings.LateCancellationWindowHours
+	if lateWindowHours <= 0 {
+		lateWindowHours = earlyWindowHours
+	}
+	if lateWindowHours > earlyWindowHours {
+		lateWindowHours = earlyWindowHours
+	}
+
+	if settings.WaiveFirstCancellation && isFirstCancellationForClient(booking.ClientID, booking.ID) {
+		return true, string(dto.BookingStatusCancelledFullRefund), booking.TotalPrice, 0,
+			"full refund - waived first cancellation fee", nil
+	}
+
+	fullRefundCutoff := time.Duration(earlyWindowHours) * time.Hour
+	if timeUntil > fullRefundCutoff {
+		return true, string(dto.BookingStatusCancelledFullRefund), booking.TotalPrice, 0,
+			fmt.Sprintf("full refund - cancelled >%dh before scheduled time", earlyWindowHours), nil
+	}
+
+	earlyFeeAmount := parseCancellationFeeAmount(settings.EarlyCancellationFeeAmount)
+	lateFeeAmount := parseCancellationFeeAmount(settings.LateCancellationFeeAmount)
+	if earlyFeeAmount < 0 {
+		earlyFeeAmount = 0
+	}
+	if lateFeeAmount < 0 {
+		lateFeeAmount = 0
+	}
+
+	if timeUntil > time.Duration(lateWindowHours)*time.Hour {
+		feeDeducted = earlyFeeAmount
+	} else {
+		feeDeducted = lateFeeAmount
+	}
+	if feeDeducted < 0 {
+		feeDeducted = 0
+	}
+	refundAmount = booking.TotalPrice - feeDeducted
+	if refundAmount < 0 {
+		refundAmount = 0
+	}
+	return true, string(dto.BookingStatusCancelledWithFee), refundAmount, feeDeducted,
+		fmt.Sprintf("partial refund - cancelled within %dh of scheduled time", earlyWindowHours), nil
+}
+
+func isFirstCancellationForClient(clientID, bookingID uuid.UUID) bool {
+	var count int64
+	err := database.DB.Model(&models.Booking{}).
+		Where("client_id = ?", clientID).
+		Where("id != ?", bookingID).
+		Where("status IN ?", []string{string(dto.BookingStatusCancelledFullRefund), string(dto.BookingStatusCancelledWithFee), string(dto.BookingStatusBookingExpired)}).
+		Count(&count).Error
+	return err == nil && count == 0
+}
+
+func parseCancellationFeeAmount(amount string) int64 {
+	normalized := strings.TrimSpace(amount)
+	if normalized == "" {
+		return 0
+	}
+	parsed, err := strconv.ParseFloat(normalized, 64)
+	if err != nil {
+		return 0
+	}
+	return int64(math.Round(parsed * 100))
+}
+
+func combineScheduledDateTime(date time.Time, scheduledTime string) (time.Time, error) {
+	parsed, err := time.Parse("15:04", scheduledTime)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return time.Date(date.Year(), date.Month(), date.Day(), parsed.Hour(), parsed.Minute(), 0, 0, time.Local), nil
+}

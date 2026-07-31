@@ -1,0 +1,188 @@
+package dto
+
+// Booking request and response DTOs.
+type CreateBookingRequest struct {
+	ServiceID     string                `json:"service_id" binding:"required"`
+	AddressID     string                `json:"address_id" binding:"required"`
+	ScheduledDate string                `json:"scheduled_date" binding:"required"`
+	ScheduledTime string                `json:"scheduled_time" binding:"required"`
+	Extras        []BookingExtraRequest `json:"extras"`
+	Frequency     string                `json:"frequency"`
+	Notes         *string               `json:"notes"`
+	Rooms         int                   `json:"rooms" binding:"omitempty,min=1"`
+}
+
+type BookingExtraRequest struct {
+	ServiceExtraID string `json:"service_extra_id" binding:"required,uuid4"`
+	Quantity       int    `json:"quantity" binding:"required,min=1"`
+}
+
+type CalculatePriceResponse struct {
+	BasePrice     int64 `json:"base_price"`
+	ExtrasTotal   int64 `json:"extras_total"`
+	PromoDiscount int64 `json:"promo_discount"`
+	TotalPrice    int64 `json:"total_price"`
+}
+
+type ApplyPromoRequest struct {
+	PromoCode string `json:"promo_code" binding:"required"`
+}
+
+type PayBookingRequest struct {
+	PaymentMethodID string `json:"payment_method_id" binding:"required,uuid4"`
+}
+
+type CancelBookingRequest struct {
+	Reason string `json:"reason" binding:"required"`
+}
+
+// ModifyBookingRequest supports changing date/time/address and/or adding new
+// extras to an existing booking. Extras already on the booking are never
+// removed or duplicated by this request — AddExtras only appends extras that
+// aren't already attached.
+type ModifyBookingRequest struct {
+	ScheduledDate *string               `json:"scheduled_date" binding:"omitempty,datetime=2006-01-02"`
+	ScheduledTime *string               `json:"scheduled_time"`
+	AddressID     *string               `json:"address_id" binding:"omitempty,uuid4"`
+	AddExtras     []BookingExtraRequest `json:"add_extras,omitempty" binding:"omitempty,dive"`
+}
+
+type ReviewBookingRequest struct {
+	Rating  int     `json:"rating" binding:"required,min=1,max=5"`
+	Comment *string `json:"comment"`
+}
+
+type BookingListItem struct {
+	ID            string `json:"id"`
+	ServiceName   string `json:"service_name"`
+	ScheduledDate string `json:"scheduled_date"`
+	ScheduledTime string `json:"scheduled_time"`
+	Status        string `json:"status"`
+	TotalPrice    int64  `json:"total_price"`
+}
+
+type BookingCleanerSummary struct {
+	ID                 string  `json:"id"`
+	FullName           string  `json:"full_name"`
+	ProfilePhotoURL    *string `json:"profile_photo_url,omitempty"`
+	AverageRating      float64 `json:"average_rating"`
+	TotalJobsCompleted int64   `json:"total_jobs_completed"`
+	ResponseRate       int     `json:"response_rate"`
+	Status             string  `json:"status"`
+}
+
+type BookingDetailResponse struct {
+	ID            string                 `json:"id"`
+	Status        string                 `json:"status"`
+	ServiceName   string                 `json:"service_name"`
+	Address       AddressResponse        `json:"address"`
+	ScheduledDate string                 `json:"scheduled_date"`
+	ScheduledTime string                 `json:"scheduled_time"`
+	Frequency     string                 `json:"frequency"`
+	Notes         *string                `json:"notes,omitempty"`
+	BasePrice     int64                  `json:"base_price"`
+	ExtrasTotal   int64                  `json:"extras_total"`
+	PromoDiscount int64                  `json:"promo_discount"`
+	TotalPrice    int64                  `json:"total_price"`
+	Extras        []BookingExtraResponse `json:"extras"`
+	PaymentID     *string                `json:"payment_id,omitempty"`
+	// cleaner_id kept for backward compatibility — prefer `cleaner` going forward.
+	CleanerID *string `json:"cleaner_id,omitempty"`
+	// Always present once a cleaner is matched; nil (→ omitted) while unassigned.
+	Cleaner *BookingCleanerSummary `json:"cleaner,omitempty"`
+}
+
+type BookingExtraResponse struct {
+	ID             string `json:"id"`
+	ServiceExtraID string `json:"service_extra_id"`
+	Name           string `json:"name"`
+	Quantity       int    `json:"quantity"`
+	PriceAtBooking int64  `json:"price_at_booking"`
+}
+
+// BookingExtraOptionItem represents one line in the "extras catalog" for a
+// booking's service — either already attached to the booking (Added=true,
+// locked/non-removable in the client) or available to add (Added=false).
+type BookingExtraOptionItem struct {
+	ServiceExtraID string `json:"service_extra_id"`
+	Name           string `json:"name"`
+	Price          int64  `json:"price"`
+	Added          bool   `json:"added"`
+	Quantity       int    `json:"quantity,omitempty"`
+}
+
+type BookingAvailableExtrasResponse struct {
+	BookingID string                   `json:"booking_id"`
+	ServiceID string                   `json:"service_id"`
+	Extras    []BookingExtraOptionItem `json:"extras"`
+}
+
+type BookingTrackingResponse struct {
+	Trackable bool     `json:"trackable"`
+	Reason    string   `json:"reason"`
+	Lat       *float64 `json:"lat,omitempty"`
+	Lng       *float64 `json:"lng,omitempty"`
+}
+
+type BookingPaginationMeta struct {
+	Total      int64 `json:"total"`
+	Page       int   `json:"page"`
+	Limit      int   `json:"limit"`
+	TotalPages int   `json:"total_pages"`
+}
+
+type BookingListResponse struct {
+	Items []BookingListItem     `json:"items"`
+	Meta  BookingPaginationMeta `json:"meta"`
+}
+
+type BookingStatus string
+
+const (
+	BookingStatusDraft               BookingStatus = "DRAFT"
+	BookingStatusPendingPayment      BookingStatus = "PENDING_PAYMENT"
+	BookingStatusPaymentHeld         BookingStatus = "PAYMENT_HELD"
+	BookingStatusMatching            BookingStatus = "MATCHING"
+	BookingStatusConfirmed           BookingStatus = "CONFIRMED"
+	BookingStatusOnTheWay            BookingStatus = "ON_THE_WAY"
+	BookingStatusInProgress          BookingStatus = "IN_PROGRESS"
+	BookingStatusCompleted           BookingStatus = "COMPLETED"
+	BookingStatusReviewing           BookingStatus = "REVIEWING"
+	BookingStatusReviewed            BookingStatus = "REVIEWED"
+	BookingStatusPaymentFailed       BookingStatus = "PAYMENT_FAILED"
+	BookingStatusBookingExpired      BookingStatus = "BOOKING_EXPIRED"
+	BookingStatusCancelledFullRefund BookingStatus = "CANCELLED_FULL_REFUND"
+	BookingStatusCancelledWithFee    BookingStatus = "CANCELLED_WITH_FEE"
+	BookingStatusUnassignedAdminEsc  BookingStatus = "UNASSIGNED_ADMIN_ESCALATION"
+	BookingStatusNotified            BookingStatus = "NOTIFIED"
+	BookingStatusDisputed            BookingStatus = "DISPUTED"
+)
+
+type DisputeTaskRequest struct {
+	ItemKey string `json:"item_key" binding:"required"`
+	Reason  string `json:"reason" binding:"required,min=3"`
+}
+
+type JobProgressPhoto struct {
+	ID         string  `json:"id"`
+	FileURL    string  `json:"file_url"`
+	MediaType  string  `json:"media_type"`
+	Note       *string `json:"note,omitempty"`
+	UploadedAt string  `json:"uploaded_at"`
+}
+
+type JobProgressTask struct {
+	ID            string  `json:"id"`
+	Label         string  `json:"label"`
+	Done          bool    `json:"done"`
+	Approved      bool    `json:"approved"`
+	Disputed      bool    `json:"disputed"`
+	DisputeReason *string `json:"dispute_reason,omitempty"`
+}
+
+type BookingJobProgressResponse struct {
+	BookingID string             `json:"booking_id"`
+	Status    string             `json:"status"`
+	Checklist []JobProgressTask  `json:"checklist"`
+	Photos    []JobProgressPhoto `json:"photos"`
+}
