@@ -83,13 +83,21 @@ type UpdateAddressRequest struct {
 }
 
 // PaymentMethodResponse masks the provider_token field for security.
-// provider_token is never exposed in responses; only provider, last4, and is_default are safe for clients.
+// provider_token is never exposed in responses; only provider, brand, last4, and is_default are safe for clients.
 type PaymentMethodResponse struct {
 	ID        string    `json:"id"`
 	Provider  string    `json:"provider"`
+	Brand     *string   `json:"brand"`
 	Last4     *string   `json:"last4"`
 	IsDefault bool      `json:"is_default"`
 	CreatedAt time.Time `json:"created_at"`
+}
+
+// CardSetupSessionResponse carries the URL to redirect the client to in
+// order to securely add a new card via hosted Checkout (mode=setup, no
+// charge). No card data ever touches this backend.
+type CardSetupSessionResponse struct {
+	CheckoutURL string `json:"checkout_url"`
 }
 
 // CreatePaymentMethodRequest body for adding a new payment method.

@@ -24,6 +24,7 @@ func GetClientPaymentMethods(userID uuid.UUID) ([]dto.PaymentMethodResponse, err
 		result[i] = dto.PaymentMethodResponse{
 			ID:        m.ID.String(),
 			Provider:  m.Provider,
+			Brand:     m.Brand,
 			Last4:     m.Last4,
 			IsDefault: m.IsDefault,
 			CreatedAt: m.CreatedAt,
@@ -67,6 +68,7 @@ func CreatePaymentMethod(userID uuid.UUID, req dto.CreatePaymentMethodRequest) (
 	return &dto.PaymentMethodResponse{
 		ID:        paymentMethod.ID.String(),
 		Provider:  paymentMethod.Provider,
+		Brand:     paymentMethod.Brand,
 		Last4:     paymentMethod.Last4,
 		IsDefault: paymentMethod.IsDefault,
 		CreatedAt: paymentMethod.CreatedAt,
@@ -152,6 +154,7 @@ func SetPaymentMethodDefault(userID uuid.UUID, methodID string) (*dto.PaymentMet
 	return &dto.PaymentMethodResponse{
 		ID:        method.ID.String(),
 		Provider:  method.Provider,
+		Brand:     method.Brand,
 		Last4:     method.Last4,
 		IsDefault: method.IsDefault,
 		CreatedAt: method.CreatedAt,

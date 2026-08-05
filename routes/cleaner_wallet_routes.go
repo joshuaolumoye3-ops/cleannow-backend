@@ -15,6 +15,8 @@ func RegisterCleanerWalletRoutes(rg *gin.RouterGroup) {
 		group.GET("/wallet", controllers.GetCleanerWallet)
 		group.GET("/wallet/transactions", controllers.GetCleanerWalletTransactions)
 		group.GET("/wallet/transactions/:id", controllers.GetCleanerWalletTransactionDetail)
+		group.GET("/payouts/withdrawal-info", controllers.GetPayoutWithdrawalInfo)
+		group.POST("/payouts/request", controllers.RequestPayout)
 		group.GET("/payouts", controllers.GetCleanerPayouts)
 		group.GET("/payouts/:id", controllers.GetCleanerPayoutDetail)
 	}

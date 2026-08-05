@@ -28,6 +28,21 @@ type Config struct {
 	AdminBootstrapPassword string
 
 	OTPExpiryMinutes int
+
+	AppBaseURL string
+
+	// Stripe — secret key is used server-side only, to call api.stripe.com.
+	// It must never be logged, returned in any API response, or sent to a
+	// client. The webhook secret verifies that webhook requests genuinely
+	// came from Stripe (HMAC-SHA256 signature), which stops anyone from
+	// forging a "payment succeeded" call to unlock a job for cleaners
+	// without actually paying.
+	StripeSecretKey      string
+	StripeWebhookSecret  string
+	StripePublishableKey string
+	StripeCurrency       string
+	CheckoutSuccessURL   string
+	CheckoutCancelURL    string
 }
 
 var App *Config
@@ -56,6 +71,22 @@ func Load() {
 		AdminBootstrapPassword: getEnv("ADMIN_BOOTSTRAP_PASSWORD", ""),
 
 		OTPExpiryMinutes: getEnvInt("OTP_EXPIRY_MINUTES", 10),
+
+		AppBaseURL: getEnv("APP_BASE_URL", "http://localhost:8080"),
+
+		StripeSecretKey:      getEnv("STRIPE_SECRET_KEY", ""),
+		StripeWebhookSecret:  getEnv("STRIPE_WEBHOOK_SECRET", ""),
+		StripePublishableKey: getEnv("STRIPE_PUBLISHABLE_KEY", ""),
+		StripeCurrency:       getEnv("STRIPE_CURRENCY", "usd"),
+		CheckoutSuccessURL:   getEnv("STRIPE_CHECKOUT_SUCCESS_URL", getEnv("APP_BASE_URL", "http://localhost:8080")+"/payment/success"),
+		CheckoutCancelURL:    getEnv("STRIPE_CHECKOUT_CANCEL_URL", getEnv("APP_BASE_URL", "http://localhost:8080")+"/payment/cancel"),
+	}
+
+	if App.StripeSecretKey == "" {
+		log.Println("[config] WARNING: STRIPE_SECRET_KEY is not set — booking payments will fail until it is configured")
+	}
+	if App.StripeWebhookSecret == "" {
+		log.Println("[config] WARNING: STRIPE_WEBHOOK_SECRET is not set — Stripe webhooks will be rejected until it is configured")
 	}
 }
 

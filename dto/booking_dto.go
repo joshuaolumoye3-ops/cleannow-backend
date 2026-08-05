@@ -32,6 +32,32 @@ type PayBookingRequest struct {
 	PaymentMethodID string `json:"payment_method_id" binding:"required,uuid4"`
 }
 
+// InitiatePaymentResponse describes the outcome of trying to collect payment
+// for a booking. Exactly one of two things happens:
+//   - Charged=true: the client had a card on file and Stripe charged it
+//     off-session server-to-server; no redirect needed.
+//   - CheckoutURL is set: the client must be redirected to Stripe's hosted
+//     Checkout page to enter/confirm a card. Nothing is charged and the
+//     booking is NOT funded until Stripe's webhook confirms it.
+type InitiatePaymentResponse struct {
+	BookingID     string  `json:"booking_id"`
+	PaymentStatus string  `json:"payment_status"` // "paid" | "requires_checkout"
+	Charged       bool    `json:"charged"`
+	CheckoutURL   *string `json:"checkout_url,omitempty"`
+}
+
+// CreateBookingResponse is returned from POST /api/v1/bookings and POST
+// /api/v1/bookings/:id/pay. It carries the booking itself plus payment
+// outcome so the frontend knows whether to redirect the user to Stripe
+// Checkout (CheckoutURL present) or the booking was paid immediately
+// (Charged=true, using a previously saved card).
+type CreateBookingResponse struct {
+	BookingDetailResponse
+	PaymentStatus string  `json:"payment_status"`
+	Charged       bool    `json:"charged"`
+	CheckoutURL   *string `json:"checkout_url,omitempty"`
+}
+
 type CancelBookingRequest struct {
 	Reason string `json:"reason" binding:"required"`
 }

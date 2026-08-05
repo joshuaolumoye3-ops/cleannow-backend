@@ -12,7 +12,10 @@ type PaymentMethod struct {
 	ID            uuid.UUID      `gorm:"type:char(36);primaryKey" json:"id"`
 	UserID        uuid.UUID      `gorm:"type:char(36);not null;index" json:"user_id"`
 	Provider      string         `gorm:"type:varchar(50);not null" json:"provider"`
-	ProviderToken string         `gorm:"type:varchar(255);not null" json:"provider_token"`
+	ProviderToken string         `gorm:"type:varchar(255);not null" json:"-"`
+	// Brand is the card network (e.g. "visa", "mastercard") as reported by
+	// Stripe — display-only, safe to expose.
+	Brand         *string        `gorm:"type:varchar(20)" json:"brand"`
 	Last4         *string        `gorm:"type:varchar(10)" json:"last4"`
 	IsDefault     bool           `gorm:"default:false" json:"is_default"`
 	CreatedAt     time.Time      `json:"created_at"`

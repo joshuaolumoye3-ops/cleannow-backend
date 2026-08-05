@@ -81,7 +81,7 @@ func normalizeBookingExtras(extras []dto.BookingExtraRequest) []dto.BookingExtra
 	return normalized
 }
 
-func CreateBooking(clientID uuid.UUID, req dto.CreateBookingRequest) (*dto.BookingDetailResponse, error) {
+func CreateBooking(clientID uuid.UUID, req dto.CreateBookingRequest) (*dto.CreateBookingResponse, error) {
 	req.Frequency = normalizeBookingFrequency(req.Frequency)
 	req.Extras = normalizeBookingExtras(req.Extras)
 
@@ -162,12 +162,11 @@ func CreateBooking(clientID uuid.UUID, req dto.CreateBookingRequest) (*dto.Booki
 			return nil, err
 		}
 
-		if err := applyAutopayToBooking(booking.ID, clientID); err != nil {
-			return nil, fmt.Errorf("autopay failed: %w", err)
+		paymentResp, err := InitiatePaymentForBooking(clientID, booking.ID)
+		if err != nil {
+			return nil, fmt.Errorf("initiating payment: %w", err)
 		}
-
-		InvokeMatchingEngineAsync(booking.ID)
-		return GetBookingDetail(clientID, booking.ID)
+		return buildCreateBookingResponse(clientID, booking.ID, paymentResp)
 	}
 
 	booking := &models.Booking{
@@ -205,77 +204,27 @@ func CreateBooking(clientID uuid.UUID, req dto.CreateBookingRequest) (*dto.Booki
 		return nil, fmt.Errorf("creating booking: %w", err)
 	}
 
-	if err := applyAutopayToBooking(booking.ID, clientID); err != nil {
-		return nil, fmt.Errorf("autopay failed: %w", err)
+	paymentResp, err := InitiatePaymentForBooking(clientID, booking.ID)
+	if err != nil {
+		return nil, fmt.Errorf("initiating payment: %w", err)
 	}
-
-	InvokeMatchingEngineAsync(booking.ID)
-	return GetBookingDetail(clientID, booking.ID)
+	return buildCreateBookingResponse(clientID, booking.ID, paymentResp)
 }
 
-func applyAutopayToBooking(bookingID, clientID uuid.UUID) error {
-	return database.DB.Transaction(func(tx *gorm.DB) error {
-		var booking models.Booking
-		if err := tx.First(&booking, "id = ?", bookingID).Error; err != nil {
-			return err
-		}
-
-		paymentMethod, err := getOrCreateAutopayMethod(tx, clientID)
-		if err != nil {
-			return err
-		}
-
-		payment := &models.Payment{
-			BookingID:       booking.ID,
-			ClientID:        clientID,
-			PaymentMethodID: paymentMethod.ID,
-			Amount:          booking.TotalPrice,
-			Status:          PaymentStatusHeld,
-			Provider:        "autopay",
-		}
-		if err := tx.Create(payment).Error; err != nil {
-			return err
-		}
-
-		if err := incrementClientTotalSpent(tx, clientID, payment.Amount); err != nil {
-			return err
-		}
-
-		booking.PaymentID = &payment.ID
-		if err := tx.Save(&booking).Error; err != nil {
-			return err
-		}
-
-		if err := TransitionBookingStatus(tx, &booking, string(dto.BookingStatusPaymentHeld), "autopay payment held", "system"); err != nil {
-			return err
-		}
-		if err := TransitionBookingStatus(tx, &booking, string(dto.BookingStatusMatching), "autopay matching triggered", "system"); err != nil {
-			return err
-		}
-		return nil
-	})
-}
-
-func getOrCreateAutopayMethod(tx *gorm.DB, clientID uuid.UUID) (*models.PaymentMethod, error) {
-	var method models.PaymentMethod
-	if err := tx.Where("user_id = ? AND provider = ?", clientID, "autopay").First(&method).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			last4 := "AUTO"
-			method = models.PaymentMethod{
-				UserID:        clientID,
-				Provider:      "autopay",
-				ProviderToken: "autopay",
-				Last4:         &last4,
-				IsDefault:     true,
-			}
-			if err := tx.Create(&method).Error; err != nil {
-				return nil, err
-			}
-			return &method, nil
-		}
+// buildCreateBookingResponse loads the fresh booking detail and folds in the
+// payment outcome (either "charged immediately" or a Stripe checkout_url to
+// redirect the client to) into a single response payload.
+func buildCreateBookingResponse(clientID, bookingID uuid.UUID, paymentResp *dto.InitiatePaymentResponse) (*dto.CreateBookingResponse, error) {
+	detail, err := GetBookingDetail(clientID, bookingID)
+	if err != nil {
 		return nil, err
 	}
-	return &method, nil
+	return &dto.CreateBookingResponse{
+		BookingDetailResponse: *detail,
+		PaymentStatus:         paymentResp.PaymentStatus,
+		Charged:                paymentResp.Charged,
+		CheckoutURL:            paymentResp.CheckoutURL,
+	}, nil
 }
 
 func getActiveService(serviceID uuid.UUID) (*models.Service, error) {
@@ -392,13 +341,23 @@ func ApplyPromo(clientID, bookingID uuid.UUID, promoCode string) (*dto.Calculate
 	return &breakdown, nil
 }
 
-func PayBooking(clientID, bookingID, paymentMethodID uuid.UUID) (*dto.BookingDetailResponse, error) {
+// PayBooking charges a booking against one of the client's previously saved
+// Stripe payment methods (added via a prior Checkout session). It performs a
+// real off-session charge through Stripe — it never marks a booking paid
+// without Stripe confirming the money actually moved. If the payment method
+// isn't a Stripe card yet (e.g. it was registered through the legacy
+// /client/payment-methods endpoint without ever completing a real Stripe
+// checkout), the client is asked to pay via checkout instead so a real card
+// gets attached to their account first.
+func PayBooking(clientID, bookingID, paymentMethodID uuid.UUID) (*dto.CreateBookingResponse, error) {
 	booking, err := getBookingForClient(clientID, bookingID)
 	if err != nil {
 		return nil, err
 	}
 
-	if booking.Status != string(dto.BookingStatusDraft) && booking.Status != string(dto.BookingStatusPendingPayment) {
+	if booking.Status != string(dto.BookingStatusDraft) &&
+		booking.Status != string(dto.BookingStatusPendingPayment) &&
+		booking.Status != string(dto.BookingStatusPaymentFailed) {
 		return nil, errors.New("booking is not in a payable state")
 	}
 
@@ -406,48 +365,21 @@ func PayBooking(clientID, bookingID, paymentMethodID uuid.UUID) (*dto.BookingDet
 	if err != nil {
 		return nil, err
 	}
-
-	payment := &models.Payment{
-		BookingID:       booking.ID,
-		ClientID:        clientID,
-		PaymentMethodID: paymentMethod.ID,
-		Amount:          booking.TotalPrice,
-		Status:          PaymentStatusHeld,
-		Provider:        paymentMethod.Provider,
+	if paymentMethod.Provider != "stripe" {
+		return nil, errors.New("this payment method isn't linked to Stripe yet — pay via checkout first to securely save a card")
 	}
 
-	err = database.DB.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Create(payment).Error; err != nil {
-			return err
-		}
+	var profile models.ClientProfile
+	if err := database.DB.Where("user_id = ?", clientID).First(&profile).Error; err != nil || profile.StripeCustomerID == nil || *profile.StripeCustomerID == "" {
+		return nil, errors.New("no Stripe customer on file for this account — pay via checkout first")
+	}
 
-		if err := incrementClientTotalSpent(tx, clientID, payment.Amount); err != nil {
-			return err
-		}
-
-		booking.PaymentID = &payment.ID
-		if err := tx.Save(booking).Error; err != nil {
-			return err
-		}
-
-		if err := TransitionBookingStatus(tx, booking, string(dto.BookingStatusPaymentHeld), "payment held", "client"); err != nil {
-			return err
-		}
-
-		InvokeMatchingEngineAsync(booking.ID)
-
-		if err := TransitionBookingStatus(tx, booking, string(dto.BookingStatusMatching), "matching triggered", "system"); err != nil {
-			return err
-		}
-
-		return nil
-	})
-
+	paymentResp, err := chargeSavedCard(booking, &profile, paymentMethod)
 	if err != nil {
 		return nil, fmt.Errorf("processing payment: %w", err)
 	}
 
-	return GetBookingDetail(clientID, booking.ID)
+	return buildCreateBookingResponse(clientID, booking.ID, paymentResp)
 }
 
 func incrementClientTotalSpent(tx *gorm.DB, clientID uuid.UUID, amount int64) error {

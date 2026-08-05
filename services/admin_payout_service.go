@@ -24,6 +24,7 @@ type payoutListRow struct {
 	Amount      int64
 	NetAmount   int64
 	Status      string
+	Source      string
 	BookingIDs  string
 	PeriodStart time.Time
 	PeriodEnd   time.Time
@@ -55,7 +56,7 @@ func ListAdminPayouts(status, cleanerID, dateFrom, dateTo string, page, limit in
 	}
 
 	query := database.DB.Table("payouts").Select(
-		"payouts.id, payouts.cleaner_id, users.full_name as cleaner_name, payouts.amount, payouts.net_amount, payouts.status, payouts.booking_ids, payouts.period_start, payouts.period_end, payouts.paid_at, payouts.created_at",
+		"payouts.id, payouts.cleaner_id, users.full_name as cleaner_name, payouts.amount, payouts.net_amount, payouts.status, payouts.source, payouts.booking_ids, payouts.period_start, payouts.period_end, payouts.paid_at, payouts.created_at",
 	).Joins("JOIN users ON users.id = payouts.cleaner_id")
 
 	if status != "" {
@@ -105,6 +106,7 @@ func ListAdminPayouts(status, cleanerID, dateFrom, dateTo string, page, limit in
 			"amount":        row.Amount,
 			"net_amount":    row.NetAmount,
 			"status":        row.Status,
+			"source":        row.Source,
 			"booking_count": len(bookingIDs),
 			"period_start":  row.PeriodStart,
 			"period_end":    row.PeriodEnd,
@@ -192,6 +194,7 @@ func GetAdminPayoutDetail(payoutID string) (map[string]interface{}, error) {
 		"amount":               payout.Amount,
 		"net_amount":           payout.NetAmount,
 		"status":               payout.Status,
+		"source":               payout.Source,
 		"booking_ids":          bookingIDs,
 		"booking_count":        len(bookingIDs),
 		"bank_detail_snapshot": bankSnapshot,

@@ -27,6 +27,13 @@ func GetClientPaymentMethods(c *gin.Context) {
 }
 
 // CreatePaymentMethod creates a new payment method for the authenticated client.
+//
+// Deprecated for card payments: this trusts a client-supplied provider_token
+// with no verification against the provider. It's kept for other providers
+// (flutterwave/paystack tokens already verified client-side) but the mobile
+// app's "Add New Card" flow should use CreateCardSetupSession below instead,
+// which never trusts anything the client sends — the card is saved only
+// after Stripe itself confirms it via webhook.
 func CreatePaymentMethod(c *gin.Context) {
 	var req dto.CreatePaymentMethodRequest
 	if !bindJSON(c, &req) {
@@ -90,4 +97,24 @@ func SetPaymentMethodDefault(c *gin.Context) {
 	}
 
 	utils.Success(c, http.StatusOK, "payment method set as default", method)
+}
+
+// CreateCardSetupSession starts a hosted, secure Stripe Checkout session
+// (mode=setup) so the client can add a new card without it ever touching
+// this backend. Returns a checkout_url the app should open; the card is
+// only actually saved once Stripe's webhook confirms completion.
+func CreateCardSetupSession(c *gin.Context) {
+	userID, err := getUserIDFromContext(c)
+	if err != nil {
+		utils.Unauthorized(c, "invalid user context")
+		return
+	}
+
+	session, err := services.InitiateCardSetup(userID)
+	if err != nil {
+		utils.InternalError(c, err.Error())
+		return
+	}
+
+	utils.Success(c, http.StatusOK, "card setup session created", session)
 }

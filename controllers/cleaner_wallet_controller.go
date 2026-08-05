@@ -18,7 +18,7 @@ type walletTransactionsQuery struct {
 type payoutsQuery struct {
 	Page   int    `form:"page" binding:"omitempty,min=1"`
 	Limit  int    `form:"limit" binding:"omitempty,min=1,max=100"`
-	Status string `form:"status" binding:"omitempty,oneof=pending processing paid failed"`
+	Status string `form:"status" binding:"omitempty,oneof=pending processing paid failed held"`
 }
 
 func GetCleanerWallet(c *gin.Context) {

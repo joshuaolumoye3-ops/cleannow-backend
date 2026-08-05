@@ -1,0 +1,7 @@
+**/.git
+**/.DS_Store
+.github
+node_modules
+npm-debug.log*
+.DS_Store
+*.log

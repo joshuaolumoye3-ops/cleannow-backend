@@ -28,6 +28,7 @@ const (
 	EventAdminBroadcast                       = "admin_broadcast"
 	EventBookingReassignedSearchingNewCleaner = "booking_reassigned_searching_new_cleaner"
 	EventPayoutProcessed                      = "payout_processed"
+	EventPayoutRequested                      = "payout_requested"
 	EventRefundRejected                       = "refund_rejected"
 )
 

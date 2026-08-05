@@ -19,6 +19,10 @@ type ClientProfile struct {
 	Notes           *string   `gorm:"type:text" json:"notes"`
 	OnboardingStep  int       `gorm:"default:0" json:"onboarding_step"`
 	TotalSpent      int64     `gorm:"default:0;not null" json:"total_spent"`
+	// StripeCustomerID links this client to their Stripe Customer object so a
+	// saved card can be re-charged off-session on later bookings without the
+	// client re-entering card details. Never exposed in JSON responses.
+	StripeCustomerID *string `gorm:"type:varchar(255);index" json:"-"`
 	CreatedAt       time.Time `json:"created_at"`
 	UpdatedAt       time.Time `json:"updated_at"`
 }
