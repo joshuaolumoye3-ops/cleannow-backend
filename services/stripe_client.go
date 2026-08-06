@@ -30,7 +30,7 @@ import (
 // captured by Stripe.js on the frontend), which is what keeps this service
 // out of full PCI-DSS scope.
 
-const stripeAPIBase = "https://api.stripe.com/v1"
+var stripeAPIBase = "https://api.stripe.com/v1"
 const stripeAPIVersion = "2024-06-20"
 
 var stripeHTTPClient = &http.Client{Timeout: 20 * time.Second}

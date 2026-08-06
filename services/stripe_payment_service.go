@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 
 	"github.com/cleaners/cleannow-backend/config"
 	"github.com/cleaners/cleannow-backend/database"
@@ -75,13 +76,15 @@ func InitiatePaymentForBooking(clientID, bookingID uuid.UUID) (*dto.InitiatePaym
 
 // chargeSavedCard attempts an immediate off-session charge against a client's
 // previously saved Stripe payment method.
+// chargeSavedCard attempts an immediate off-session charge against a client's
+// previously saved Stripe payment method.
 func chargeSavedCard(booking *models.Booking, profile *models.ClientProfile, pm *models.PaymentMethod) (*dto.InitiatePaymentResponse, error) {
 	pmID := pm.ID
 	payment := &models.Payment{
 		BookingID:       booking.ID,
 		ClientID:        booking.ClientID,
 		PaymentMethodID: &pmID,
-		Amount:          booking.TotalPrice,
+		Amount:          booking.TotalPrice, // stored in major currency units (e.g. euros), same as booking.TotalPrice
 		Status:          PaymentStatusPending,
 		Provider:        "stripe",
 	}
@@ -89,10 +92,15 @@ func chargeSavedCard(booking *models.Booking, profile *models.ClientProfile, pm 
 		return nil, fmt.Errorf("creating payment record: %w", err)
 	}
 
+	// Stripe requires amounts in the smallest currency unit (e.g. cents for
+	// EUR/USD) — our DB stores whole currency units, so convert only here,
+	// right at the API boundary. Never persist this converted value.
+	stripeAmount := toStripeSmallestUnit(booking.TotalPrice, config.App.StripeCurrency)
+
 	result, err := CreateStripeOffSessionPaymentIntent(
 		*profile.StripeCustomerID,
 		pm.ProviderToken,
-		booking.TotalPrice,
+		stripeAmount,
 		config.App.StripeCurrency,
 		map[string]string{
 			"booking_id": booking.ID.String(),
@@ -158,7 +166,7 @@ func startCheckoutSession(booking *models.Booking, user *models.User, profile *m
 	payment := &models.Payment{
 		BookingID: booking.ID,
 		ClientID:  booking.ClientID,
-		Amount:    booking.TotalPrice,
+		Amount:    booking.TotalPrice, // stored in major currency units, same as booking.TotalPrice
 		Status:    PaymentStatusPending,
 		Provider:  "stripe",
 	}
@@ -180,11 +188,16 @@ func startCheckoutSession(booking *models.Booking, user *models.User, profile *m
 		customerID = *profile.StripeCustomerID
 	}
 
+	// Stripe requires amounts in the smallest currency unit (e.g. cents for
+	// EUR/USD) — our DB stores whole currency units, so convert only here,
+	// right at the API boundary. Never persist this converted value.
+	stripeAmount := toStripeSmallestUnit(booking.TotalPrice, config.App.StripeCurrency)
+
 	sessionID, checkoutURL, err := CreateStripeCheckoutSession(CheckoutSessionParams{
 		ClientReferenceID: booking.ID.String(),
 		CustomerID:        customerID,
 		CustomerEmail:     user.Email,
-		Amount:            booking.TotalPrice,
+		Amount:            stripeAmount,
 		Currency:          config.App.StripeCurrency,
 		ProductName:       serviceName,
 		SuccessURL:        successURL,
@@ -215,6 +228,20 @@ func startCheckoutSession(booking *models.Booking, user *models.User, profile *m
 		Charged:       false,
 		CheckoutURL:   &checkoutURL,
 	}, nil
+}
+
+// toStripeSmallestUnit converts an amount stored in our DB as whole major
+// currency units (e.g. 150 meaning €150.00) into the smallest unit Stripe's
+// API requires (e.g. 15000 cents). A handful of currencies (JPY, KRW, etc.)
+// have zero minor units and must NOT be multiplied — see Stripe's
+// zero-decimal currency list. Extend this list if you add support for one.
+func toStripeSmallestUnit(amount int64, currency string) int64 {
+	switch strings.ToLower(currency) {
+	case "jpy", "krw", "vnd", "clp", "isk", "huf", "twd", "ugx", "bif", "djf", "gnf", "kmf", "mga", "pyg", "rwf", "vuv", "xaf", "xof", "xpf":
+		return amount
+	default:
+		return amount * 100
+	}
 }
 
 // ConfirmStripeCheckoutSession is called ONLY from the signature-verified
@@ -248,8 +275,9 @@ func ConfirmStripeCheckoutSession(sessionID string) error {
 	if v, ok := session["amount_total"].(float64); ok {
 		amountTotal = int64(v)
 	}
-	if amountTotal != payment.Amount {
-		return fmt.Errorf("amount mismatch on session %s: expected %d, stripe reports %d", sessionID, payment.Amount, amountTotal)
+	expectedAmount := toStripeSmallestUnit(payment.Amount, config.App.StripeCurrency)
+	if amountTotal != expectedAmount {
+		return fmt.Errorf("amount mismatch on session %s: expected %d, stripe reports %d", sessionID, expectedAmount, amountTotal)
 	}
 
 	customerID, _ := session["customer"].(string)
@@ -305,9 +333,9 @@ func ConfirmStripeCheckoutSession(sessionID string) error {
 		}
 
 		updates := map[string]interface{}{
-			"status":                    PaymentStatusHeld,
-			"stripe_payment_intent_id":  paymentIntentID,
-			"payment_method_id":         payment.PaymentMethodID,
+			"status":                   PaymentStatusHeld,
+			"stripe_payment_intent_id": paymentIntentID,
+			"payment_method_id":        payment.PaymentMethodID,
 		}
 		if err := tx.Model(&payment).Updates(updates).Error; err != nil {
 			return err
