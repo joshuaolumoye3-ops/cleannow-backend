@@ -1,9 +1,11 @@
 package services
 
 import (
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"log"
+	"net/smtp"
 	"time"
 
 	"github.com/cleaners/cleannow-backend/config"
@@ -63,6 +65,164 @@ func Register(input dto.RegisterInput) (*models.User, error) {
 	}
 
 	return user, nil
+}
+
+func sendOTP(user *models.User, purpose string) error {
+	code, err := utils.GenerateOTP()
+	if err != nil {
+		return fmt.Errorf("generating OTP: %w", err)
+	}
+
+	expiresAt := time.Now().Add(time.Duration(config.App.OTPExpiryMinutes) * time.Minute)
+	otp := &models.OTPCode{
+		UserID:    user.ID,
+		Code:      code,
+		Purpose:   purpose,
+		ExpiresAt: expiresAt,
+	}
+
+	if err := database.DB.Create(otp).Error; err != nil {
+		return fmt.Errorf("saving OTP: %w", err)
+	}
+
+	subject := otpSubject(purpose)
+	body := otpEmailBody(user.FullName, code, purpose)
+	if err := sendEmail(user.Email, subject, body); err != nil {
+		return fmt.Errorf("sending email: %w", err)
+	}
+
+	log.Printf("[auth] sent OTP to %s purpose=%s expires=%s", user.Email, purpose, expiresAt.Format(time.RFC3339))
+	return nil
+}
+
+func otpSubject(purpose string) string {
+	switch purpose {
+	case "password_reset":
+		return "CleanNow password reset code"
+	default:
+		return "CleanNow email verification code"
+	}
+}
+
+func otpEmailBody(fullName, code, purpose string) string {
+	headline := "Verify your email"
+	if purpose == "password_reset" {
+		headline = "Reset your password"
+	}
+
+	return fmt.Sprintf(`<!doctype html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>%s</title>
+</head>
+<body style="margin:0;padding:0;background:#f4f7fb;color:#111;font-family:Inter,system-ui,sans-serif;">
+  <table width="100%%" cellpadding="0" cellspacing="0" role="presentation">
+    <tr>
+      <td align="center" style="padding:32px 16px;">
+        <table width="600" cellpadding="0" cellspacing="0" style="background:#ffffff;border-radius:24px;overflow:hidden;box-shadow:0 24px 80px rgba(15,23,42,0.08);">
+          <tr>
+            <td style="padding:32px 40px;">
+              <p style="margin:0 0 16px;font-size:20px;font-weight:700;color:#111827;">Hello %s,</p>
+              <p style="margin:0 0 24px;font-size:16px;line-height:1.6;color:#475569;">Your %s code is ready. Use it within the next %d minutes to complete your action.</p>
+              <div style="display:inline-flex;padding:24px 28px;margin-bottom:28px;background:#f3f4f6;border-radius:18px;letter-spacing:1px;font-size:32px;font-weight:700;color:#111827;">%s</div>
+              <p style="margin:0 0 18px;font-size:14px;line-height:1.75;color:#64748b;">If you did not request this, please ignore this message or contact our support team.</p>
+              <p style="margin:0;font-size:14px;color:#64748b;">This code expires in %d minutes.</p>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:24px 40px;background:#f8fafc;">
+              <p style="margin:0;font-size:14px;color:#94a3b8;">CleanNow • Trusted cleaning services</p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`, headline, fullName, headline, config.App.OTPExpiryMinutes, code, config.App.OTPExpiryMinutes)
+}
+
+func sendEmail(to, subject, htmlBody string) error {
+	if config.App.SMTPHost == "" || config.App.SMTPUser == "" || config.App.SMTPPassword == "" || config.App.SMTPFrom == "" {
+		return errors.New("SMTP is not configured")
+	}
+
+	msg := []byte(fmt.Sprintf("From: %s\r\nTo: %s\r\nSubject: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/html; charset=UTF-8\r\n\r\n%s", config.App.SMTPFrom, to, subject, htmlBody))
+	addr := fmt.Sprintf("%s:%d", config.App.SMTPHost, config.App.SMTPPort)
+	auth := smtp.PlainAuth("", config.App.SMTPUser, config.App.SMTPPassword, config.App.SMTPHost)
+
+	if config.App.SMTPPort == 465 {
+		tlsConfig := &tls.Config{ServerName: config.App.SMTPHost}
+		conn, err := tls.Dial("tcp", addr, tlsConfig)
+		if err != nil {
+			return fmt.Errorf("dialing SMTP: %w", err)
+		}
+		client, err := smtp.NewClient(conn, config.App.SMTPHost)
+		if err != nil {
+			return fmt.Errorf("creating SMTP client: %w", err)
+		}
+		defer client.Close()
+
+		if err := client.Auth(auth); err != nil {
+			return fmt.Errorf("authenticating SMTP: %w", err)
+		}
+
+		if err := client.Mail(config.App.SMTPFrom); err != nil {
+			return fmt.Errorf("setting sender: %w", err)
+		}
+		if err := client.Rcpt(to); err != nil {
+			return fmt.Errorf("setting recipient: %w", err)
+		}
+
+		w, err := client.Data()
+		if err != nil {
+			return fmt.Errorf("getting SMTP data writer: %w", err)
+		}
+		if _, err := w.Write(msg); err != nil {
+			return fmt.Errorf("writing SMTP message: %w", err)
+		}
+		if err := w.Close(); err != nil {
+			return fmt.Errorf("closing SMTP message: %w", err)
+		}
+		return client.Quit()
+	}
+
+	client, err := smtp.Dial(addr)
+	if err != nil {
+		return fmt.Errorf("dialing SMTP: %w", err)
+	}
+	defer client.Close()
+
+	if ok, _ := client.Extension("STARTTLS"); ok {
+		tlsConfig := &tls.Config{ServerName: config.App.SMTPHost}
+		if err := client.StartTLS(tlsConfig); err != nil {
+			return fmt.Errorf("starting TLS: %w", err)
+		}
+	}
+
+	if err := client.Auth(auth); err != nil {
+		return fmt.Errorf("authenticating SMTP: %w", err)
+	}
+	if err := client.Mail(config.App.SMTPFrom); err != nil {
+		return fmt.Errorf("setting sender: %w", err)
+	}
+	if err := client.Rcpt(to); err != nil {
+		return fmt.Errorf("setting recipient: %w", err)
+	}
+
+	w, err := client.Data()
+	if err != nil {
+		return fmt.Errorf("getting SMTP data writer: %w", err)
+	}
+	if _, err := w.Write(msg); err != nil {
+		return fmt.Errorf("writing SMTP message: %w", err)
+	}
+	if err := w.Close(); err != nil {
+		return fmt.Errorf("closing SMTP message: %w", err)
+	}
+	return client.Quit()
 }
 
 // ── Verify Email ───────────────────────────────────────────────────────────────
@@ -243,35 +403,6 @@ func findUserByEmail(email string) (*models.User, error) {
 		return nil, err
 	}
 	return &user, nil
-}
-
-func sendOTP(user *models.User, purpose string) error {
-	// Invalidate any existing un-used OTPs for this purpose
-	database.DB.
-		Where("user_id = ? AND purpose = ? AND used = false", user.ID, purpose).
-		Delete(&models.OTPCode{})
-
-	code, err := utils.GenerateOTP()
-	if err != nil {
-		return fmt.Errorf("generating OTP: %w", err)
-	}
-
-	expiry := time.Now().Add(time.Duration(config.App.OTPExpiryMinutes) * time.Minute)
-	otp := &models.OTPCode{
-		UserID:    user.ID,
-		Code:      code,
-		Purpose:   purpose,
-		ExpiresAt: expiry,
-	}
-	if err := database.DB.Create(otp).Error; err != nil {
-		return fmt.Errorf("storing OTP: %w", err)
-	}
-
-	// TODO: integrate real provider — send email/SMS here
-	log.Printf("[auth] [TODO] send OTP to %s | purpose=%s | code=%s | expires=%s",
-		user.Email, purpose, code, expiry.Format(time.RFC3339))
-
-	return nil
 }
 
 func consumeOTP(user *models.User, code, purpose string) error {
