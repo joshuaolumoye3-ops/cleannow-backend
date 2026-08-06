@@ -81,10 +81,10 @@ func Load() {
 		AppBaseURL: getEnv("APP_BASE_URL", "http://localhost:8080"),
 
 		SMTPHost:     getEnv("SMTP_HOST", ""),
-		SMTPPort:     getEnvInt("SMTP_PORT", 587),
+		SMTPPort:     getEnvInt("SMTP_PORT", 465),
 		SMTPUser:     getEnv("SMTP_USER", ""),
 		SMTPPassword: getEnv("SMTP_PASSWORD", ""),
-		SMTPFrom:     getEnv("SMTP_FROM", "noreply@cleannow.app"),
+		SMTPFrom:     getEnv("SMTP_FROM", ""), // no silent fallback — must match SMTP_USER on Hostinger
 
 		StripeSecretKey:      getEnv("STRIPE_SECRET_KEY", ""),
 		StripeWebhookSecret:  getEnv("STRIPE_WEBHOOK_SECRET", ""),
@@ -100,8 +100,14 @@ func Load() {
 	if App.StripeWebhookSecret == "" {
 		log.Println("[config] WARNING: STRIPE_WEBHOOK_SECRET is not set — Stripe webhooks will be rejected until it is configured")
 	}
+
 	if App.SMTPHost == "" || App.SMTPUser == "" || App.SMTPPassword == "" || App.SMTPFrom == "" {
 		log.Println("[config] WARNING: SMTP settings are incomplete. OTP emails will fail until SMTP_HOST, SMTP_USER, SMTP_PASSWORD, and SMTP_FROM are configured")
+	} else {
+		if App.SMTPFrom != App.SMTPUser {
+			log.Printf("[config] WARNING: SMTP_FROM (%s) does not match SMTP_USER (%s) — Hostinger will likely reject or spam-box these emails", App.SMTPFrom, App.SMTPUser)
+		}
+		log.Printf("[config] SMTP configured: host=%s port=%d user=%s from=%s", App.SMTPHost, App.SMTPPort, App.SMTPUser, App.SMTPFrom)
 	}
 }
 

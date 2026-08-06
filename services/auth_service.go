@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/smtp"
 	"time"
 
@@ -33,16 +34,16 @@ type Claims struct {
 
 // ── Register ───────────────────────────────────────────────────────────────────
 
-func Register(input dto.RegisterInput) (*models.User, error) {
+func Register(input dto.RegisterInput) (*models.User, bool, error) {
 	// Check duplicate email
 	var existing models.User
 	if err := database.DB.Where("email = ?", input.Email).First(&existing).Error; err == nil {
-		return nil, errors.New("email already registered")
+		return nil, false, errors.New("email already registered")
 	}
 
 	hash, err := utils.HashPassword(input.Password)
 	if err != nil {
-		return nil, fmt.Errorf("hashing password: %w", err)
+		return nil, false, fmt.Errorf("hashing password: %w", err)
 	}
 
 	user := &models.User{
@@ -55,16 +56,18 @@ func Register(input dto.RegisterInput) (*models.User, error) {
 	}
 
 	if err := database.DB.Create(user).Error; err != nil {
-		return nil, fmt.Errorf("creating user: %w", err)
+		return nil, false, fmt.Errorf("creating user: %w", err)
 	}
 
 	// Send OTP for email verification
+	emailSent := true
 	if err := sendOTP(user, "email_verify"); err != nil {
 		// Non-fatal: user created, they can resend
 		log.Printf("[auth] failed to send verification OTP to %s: %v", user.Email, err)
+		emailSent = false
 	}
 
-	return user, nil
+	return user, emailSent, nil
 }
 
 func sendOTP(user *models.User, purpose string) error {
@@ -88,6 +91,7 @@ func sendOTP(user *models.User, purpose string) error {
 	subject := otpSubject(purpose)
 	body := otpEmailBody(user.FullName, code, purpose)
 	if err := sendEmail(user.Email, subject, body); err != nil {
+		log.Printf("[auth] ERROR sending OTP email to %s (purpose=%s): %v", user.Email, purpose, err)
 		return fmt.Errorf("sending email: %w", err)
 	}
 
@@ -149,58 +153,49 @@ func sendEmail(to, subject, htmlBody string) error {
 		return errors.New("SMTP is not configured")
 	}
 
-	msg := []byte(fmt.Sprintf("From: %s\r\nTo: %s\r\nSubject: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/html; charset=UTF-8\r\n\r\n%s", config.App.SMTPFrom, to, subject, htmlBody))
+	messageID := fmt.Sprintf("<%s@%s>", uuid.New().String(), config.App.SMTPHost)
+	msg := []byte(fmt.Sprintf(
+		"From: CleanNow <%s>\r\nTo: %s\r\nSubject: %s\r\nDate: %s\r\nMessage-ID: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/html; charset=UTF-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n%s",
+		config.App.SMTPFrom, to, subject, time.Now().Format(time.RFC1123Z), messageID, htmlBody,
+	))
+
 	addr := fmt.Sprintf("%s:%d", config.App.SMTPHost, config.App.SMTPPort)
 	auth := smtp.PlainAuth("", config.App.SMTPUser, config.App.SMTPPassword, config.App.SMTPHost)
 
+	dialer := &net.Dialer{Timeout: 10 * time.Second}
+
+	var client *smtp.Client
+
 	if config.App.SMTPPort == 465 {
 		tlsConfig := &tls.Config{ServerName: config.App.SMTPHost}
-		conn, err := tls.Dial("tcp", addr, tlsConfig)
+		conn, err := tls.DialWithDialer(dialer, "tcp", addr, tlsConfig)
+		if err != nil {
+			return fmt.Errorf("dialing SMTP (tls): %w", err)
+		}
+		client, err = smtp.NewClient(conn, config.App.SMTPHost)
+		if err != nil {
+			conn.Close()
+			return fmt.Errorf("creating SMTP client: %w", err)
+		}
+	} else {
+		conn, err := dialer.Dial("tcp", addr)
 		if err != nil {
 			return fmt.Errorf("dialing SMTP: %w", err)
 		}
-		client, err := smtp.NewClient(conn, config.App.SMTPHost)
+		client, err = smtp.NewClient(conn, config.App.SMTPHost)
 		if err != nil {
+			conn.Close()
 			return fmt.Errorf("creating SMTP client: %w", err)
 		}
-		defer client.Close()
-
-		if err := client.Auth(auth); err != nil {
-			return fmt.Errorf("authenticating SMTP: %w", err)
+		if ok, _ := client.Extension("STARTTLS"); ok {
+			tlsConfig := &tls.Config{ServerName: config.App.SMTPHost}
+			if err := client.StartTLS(tlsConfig); err != nil {
+				client.Close()
+				return fmt.Errorf("starting TLS: %w", err)
+			}
 		}
-
-		if err := client.Mail(config.App.SMTPFrom); err != nil {
-			return fmt.Errorf("setting sender: %w", err)
-		}
-		if err := client.Rcpt(to); err != nil {
-			return fmt.Errorf("setting recipient: %w", err)
-		}
-
-		w, err := client.Data()
-		if err != nil {
-			return fmt.Errorf("getting SMTP data writer: %w", err)
-		}
-		if _, err := w.Write(msg); err != nil {
-			return fmt.Errorf("writing SMTP message: %w", err)
-		}
-		if err := w.Close(); err != nil {
-			return fmt.Errorf("closing SMTP message: %w", err)
-		}
-		return client.Quit()
-	}
-
-	client, err := smtp.Dial(addr)
-	if err != nil {
-		return fmt.Errorf("dialing SMTP: %w", err)
 	}
 	defer client.Close()
-
-	if ok, _ := client.Extension("STARTTLS"); ok {
-		tlsConfig := &tls.Config{ServerName: config.App.SMTPHost}
-		if err := client.StartTLS(tlsConfig); err != nil {
-			return fmt.Errorf("starting TLS: %w", err)
-		}
-	}
 
 	if err := client.Auth(auth); err != nil {
 		return fmt.Errorf("authenticating SMTP: %w", err)

@@ -26,7 +26,6 @@ func Register(c *gin.Context) {
 		return
 	}
 
-	// Log incoming registration request for debugging (avoid logging passwords in prod)
 	log.Printf("[auth] incoming register: email=%s role=%s full_name=%s first=%s last=%s phone=%s", req.Email, req.Role, req.FullName, req.FirstName, req.LastName, req.Phone)
 
 	if req.FullName == "" {
@@ -38,7 +37,7 @@ func Register(c *gin.Context) {
 		}
 	}
 
-	user, err := services.Register(dto.RegisterInput{
+	user, emailSent, err := services.Register(dto.RegisterInput{
 		Email:    req.Email,
 		Password: req.Password,
 		FullName: req.FullName,
@@ -54,9 +53,15 @@ func Register(c *gin.Context) {
 		return
 	}
 
-	utils.Success(c, http.StatusCreated, "registered successfully — check your email for the OTP", gin.H{
-		"id":    user.ID,
-		"email": user.Email,
+	message := "registered successfully — check your email for the OTP"
+	if !emailSent {
+		message = "registered successfully — but we couldn't send your verification email, please use resend-otp"
+	}
+
+	utils.Success(c, http.StatusCreated, message, gin.H{
+		"id":         user.ID,
+		"email":      user.Email,
+		"email_sent": emailSent,
 	})
 }
 
