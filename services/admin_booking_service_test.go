@@ -12,7 +12,7 @@ import (
 )
 
 func TestSubmitRefundAccountDetailsPersistsDetailsAndCreatesChatMessage(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file::memory:?cache=shared"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open("file:"+uuid.NewString()+"?mode=memory&cache=shared"), &gorm.Config{})
 	if err != nil {
 		t.Fatalf("opening sqlite db: %v", err)
 	}
@@ -93,7 +93,7 @@ func TestSubmitRefundAccountDetailsPersistsDetailsAndCreatesChatMessage(t *testi
 }
 
 func TestOverrideBookingStatusCreatesHeldPayoutUntilRefundDetailsAreSubmitted(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file::memory:?cache=shared"), &gorm.Config{})
+	db, err := gorm.Open(sqlite.Open("file:"+uuid.NewString()+"?mode=memory&cache=shared"), &gorm.Config{})
 	if err != nil {
 		t.Fatalf("opening sqlite db: %v", err)
 	}
