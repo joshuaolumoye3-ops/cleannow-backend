@@ -915,6 +915,18 @@ func ensureCancelledBookingRefundAndPayout(tx *gorm.DB, booking *models.Booking,
 		return refund, nil
 	}
 
+	var payment models.Payment
+	paymentLoaded := false
+	if booking.PaymentID != nil {
+		if err := tx.First(&payment, "id = ?", *booking.PaymentID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return refund, nil
+			}
+			return nil, err
+		}
+		paymentLoaded = true
+	}
+
 	var existingPayouts []models.Payout
 	if err := tx.Where("cleaner_id = ? AND status IN ?", *booking.CleanerID, []string{"pending", "held"}).Find(&existingPayouts).Error; err != nil {
 		return nil, err
@@ -925,20 +937,22 @@ func ensureCancelledBookingRefundAndPayout(tx *gorm.DB, booking *models.Booking,
 			return nil, err
 		}
 		if contains {
+			if paymentLoaded {
+				holdReason := "Refund details pending"
+				if payment.PayoutID == nil {
+					payment.PayoutID = &payout.ID
+				}
+				payment.HeldForPayout = true
+				payment.PayoutHoldReason = &holdReason
+				if err := tx.Save(&payment).Error; err != nil {
+					return nil, err
+				}
+			}
 			return refund, nil
 		}
 	}
 
-	var payment models.Payment
-	if booking.PaymentID != nil {
-		if err := tx.First(&payment, "id = ?", *booking.PaymentID).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return refund, nil
-			}
-			return nil, err
-		}
-	}
-	if payment.Status != PaymentStatusCaptured {
+	if !paymentLoaded || payment.Status != PaymentStatusCaptured {
 		return refund, nil
 	}
 
@@ -966,6 +980,15 @@ func ensureCancelledBookingRefundAndPayout(tx *gorm.DB, booking *models.Booking,
 		HoldReason:         &holdReason,
 	}
 	if err := tx.Create(payout).Error; err != nil {
+		return nil, err
+	}
+
+	if payment.PayoutID == nil {
+		payment.PayoutID = &payout.ID
+	}
+	payment.HeldForPayout = true
+	payment.PayoutHoldReason = &holdReason
+	if err := tx.Save(&payment).Error; err != nil {
 		return nil, err
 	}
 

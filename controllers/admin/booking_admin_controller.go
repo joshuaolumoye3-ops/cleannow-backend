@@ -110,7 +110,13 @@ func OverrideBookingStatus(c *gin.Context) {
 		return
 	}
 
-	if err := services.OverrideBookingStatus(bookingID, req.NewStatus, req.Reason); err != nil {
+	adminID := controllers.GetCurrentUserID(c)
+	if adminID == "" {
+		utils.Unauthorized(c, "admin identity missing")
+		return
+	}
+
+	if err := services.OverrideBookingStatus(bookingID, req.NewStatus, req.Reason, adminID); err != nil {
 		utils.BadRequest(c, err.Error(), nil)
 		return
 	}

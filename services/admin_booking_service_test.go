@@ -1,6 +1,7 @@
 package services
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -182,8 +183,40 @@ func TestOverrideBookingStatusCreatesHeldPayoutUntilRefundDetailsAreSubmitted(t 
 		t.Fatalf("updating booking payment id: %v", err)
 	}
 
-	if err := OverrideBookingStatus(bookingID.String(), "CANCELLED_FULL_REFUND", "admin cancelled"); err != nil {
+	adminID := uuid.New()
+	if err := OverrideBookingStatus(bookingID.String(), "CANCELLED_FULL_REFUND", "admin cancelled", adminID.String()); err != nil {
 		t.Fatalf("OverrideBookingStatus() error = %v", err)
+	}
+
+	var messages []models.ChatMessage
+	if err := db.Where("booking_id = ?", bookingID).Find(&messages).Error; err != nil {
+		t.Fatalf("fetching chat messages: %v", err)
+	}
+	if len(messages) != 1 {
+		t.Fatalf("expected one chat message, got %d", len(messages))
+	}
+	if messages[0].SenderID != adminID {
+		t.Fatalf("expected admin sender id %s, got %s", adminID, messages[0].SenderID)
+	}
+	if messages[0].SenderRole != "cleaner" {
+		t.Fatalf("expected sender_role cleaner, got %s", messages[0].SenderRole)
+	}
+	if !strings.Contains(messages[0].Content, "cancelled by an admin") {
+		t.Fatalf("expected admin cancellation chat content, got %q", messages[0].Content)
+	}
+
+	var savedPayment models.Payment
+	if err := db.First(&savedPayment, "id = ?", paymentID).Error; err != nil {
+		t.Fatalf("fetching payment: %v", err)
+	}
+	if !savedPayment.HeldForPayout {
+		t.Fatal("expected payment to be held for payout")
+	}
+	if savedPayment.PayoutID == nil {
+		t.Fatal("expected payment to reference a payout id")
+	}
+	if savedPayment.PayoutHoldReason == nil || *savedPayment.PayoutHoldReason == "" {
+		t.Fatal("expected payout hold reason to be stored on payment")
 	}
 
 	var refunds []models.Refund

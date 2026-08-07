@@ -222,7 +222,7 @@ func GetAdminBookingDetail(bookingID string) (map[string]interface{}, error) {
 	}, nil
 }
 
-func OverrideBookingStatus(bookingID, newStatus, reason string) error {
+func OverrideBookingStatus(bookingID, newStatus, reason, adminID string) error {
 	normalizedStatus := normalizeAdminBookingStatus(newStatus)
 	if !isValidBookingStatus(normalizedStatus) {
 		return fmt.Errorf("invalid booking status: %s", newStatus)
@@ -231,6 +231,11 @@ func OverrideBookingStatus(bookingID, newStatus, reason string) error {
 	bookingUUID, err := uuid.Parse(bookingID)
 	if err != nil {
 		return errors.New("invalid booking id")
+	}
+
+	adminUUID, err := uuid.Parse(adminID)
+	if err != nil {
+		return errors.New("invalid admin id")
 	}
 
 	var booking models.Booking
@@ -243,6 +248,21 @@ func OverrideBookingStatus(bookingID, newStatus, reason string) error {
 
 	return database.DB.Transaction(func(tx *gorm.DB) error {
 		if booking.Status == normalizedStatus {
+			if isCancelledBookingStatus(normalizedStatus) {
+				if _, err := ensureCancelledBookingRefundAndPayout(tx, &booking, reason); err != nil {
+					return err
+				}
+				message := &models.ChatMessage{
+					BookingID:   booking.ID,
+					SenderID:    adminUUID,
+					SenderRole:  "cleaner",
+					MessageType: "text",
+					Content:     fmt.Sprintf("Your booking was cancelled by an admin. %s", reason),
+				}
+				if err := tx.Create(message).Error; err != nil {
+					return err
+				}
+			}
 			return createAdminBookingStatusLog(tx, &booking, normalizedStatus, reason)
 		}
 		if err := TransitionBookingStatus(tx, &booking, normalizedStatus, reason, "admin"); err != nil {
@@ -250,23 +270,18 @@ func OverrideBookingStatus(bookingID, newStatus, reason string) error {
 		}
 
 		if isCancelledBookingStatus(normalizedStatus) {
-			refund, err := ensureCancelledBookingRefundAndPayout(tx, &booking, reason)
-			if err != nil {
+			if _, err := ensureCancelledBookingRefundAndPayout(tx, &booking, reason); err != nil {
 				return err
 			}
-			// Create a chat message entry so the client sees a message about the
-			// admin cancellation in the booking chat thread.
-			if refund != nil {
-				message := &models.ChatMessage{
-					BookingID:   booking.ID,
-					SenderID:    booking.ClientID,
-					SenderRole:  "client",
-					MessageType: "text",
-					Content:     fmt.Sprintf("Your booking was cancelled by an admin. %s", reason),
-				}
-				if err := tx.Create(message).Error; err != nil {
-					return err
-				}
+			message := &models.ChatMessage{
+				BookingID:   booking.ID,
+				SenderID:    adminUUID,
+				SenderRole:  "cleaner",
+				MessageType: "text",
+				Content:     fmt.Sprintf("Your booking was cancelled by an admin. %s", reason),
+			}
+			if err := tx.Create(message).Error; err != nil {
+				return err
 			}
 		}
 
