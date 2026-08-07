@@ -35,21 +35,9 @@ func EvaluateCancellation(booking *models.Booking) (canCancel bool, cancelStatus
 		return false, "", 0, 0, "failed to load cancellation settings", err
 	}
 
-	earlyWindowHours := settings.EarlyCancellationWindowHours
-	if earlyWindowHours <= 0 {
-		earlyWindowHours = settings.FreeCancellationWindowHours
-	}
-	if earlyWindowHours <= 0 {
-		earlyWindowHours = settings.CancellationFullRefundHours
-	}
-	if earlyWindowHours <= 0 {
-		earlyWindowHours = 24
-	}
-
-	lateWindowHours := settings.LateCancellationWindowHours
-	if lateWindowHours <= 0 {
-		lateWindowHours = earlyWindowHours
-	}
+	fullRefundHours := resolveCancellationWindowHours(settings.CancellationFullRefundHours, settings.EarlyCancellationWindowHours, settings.FreeCancellationWindowHours, 24)
+	earlyWindowHours := resolveCancellationWindowHours(settings.EarlyCancellationWindowHours, settings.FreeCancellationWindowHours, settings.CancellationFullRefundHours, fullRefundHours)
+	lateWindowHours := resolveCancellationWindowHours(settings.LateCancellationWindowHours, earlyWindowHours, fullRefundHours, 6)
 	if lateWindowHours > earlyWindowHours {
 		lateWindowHours = earlyWindowHours
 	}
@@ -59,10 +47,10 @@ func EvaluateCancellation(booking *models.Booking) (canCancel bool, cancelStatus
 			"full refund - waived first cancellation fee", nil
 	}
 
-	fullRefundCutoff := time.Duration(earlyWindowHours) * time.Hour
+	fullRefundCutoff := time.Duration(fullRefundHours) * time.Hour
 	if timeUntil > fullRefundCutoff {
 		return true, string(dto.BookingStatusCancelledFullRefund), booking.TotalPrice, 0,
-			fmt.Sprintf("full refund - cancelled >%dh before scheduled time", earlyWindowHours), nil
+			fmt.Sprintf("full refund - cancelled >%dh before scheduled time", fullRefundHours), nil
 	}
 
 	earlyFeeAmount := parseCancellationFeeAmount(settings.EarlyCancellationFeeAmount)
@@ -78,6 +66,9 @@ func EvaluateCancellation(booking *models.Booking) (canCancel bool, cancelStatus
 		feeDeducted = earlyFeeAmount
 	} else {
 		feeDeducted = lateFeeAmount
+	}
+	if feeDeducted <= 0 && settings.CancellationLateFeePercent > 0 {
+		feeDeducted = int64(math.Round(float64(booking.TotalPrice) * settings.CancellationLateFeePercent))
 	}
 	if feeDeducted < 0 {
 		feeDeducted = 0
@@ -98,6 +89,19 @@ func isFirstCancellationForClient(clientID, bookingID uuid.UUID) bool {
 		Where("status IN ?", []string{string(dto.BookingStatusCancelledFullRefund), string(dto.BookingStatusCancelledWithFee), string(dto.BookingStatusBookingExpired)}).
 		Count(&count).Error
 	return err == nil && count == 0
+}
+
+func resolveCancellationWindowHours(primary, fallbackOne, fallbackTwo, defaultValue int) int {
+	if primary > 0 {
+		return primary
+	}
+	if fallbackOne > 0 {
+		return fallbackOne
+	}
+	if fallbackTwo > 0 {
+		return fallbackTwo
+	}
+	return defaultValue
 }
 
 func parseCancellationFeeAmount(amount string) int64 {

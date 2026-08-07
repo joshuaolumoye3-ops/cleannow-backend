@@ -2,6 +2,8 @@ package services
 
 import (
 	"errors"
+	"strconv"
+	"strings"
 
 	"github.com/cleaners/cleannow-backend/database"
 	"github.com/cleaners/cleannow-backend/models"
@@ -70,6 +72,48 @@ func GetCleanerTier(cleanerID string, db *gorm.DB) (CleanerTier, error) {
 	return TierStandard, nil
 }
 
+func parsePlatformPercent(value string) (float64, bool) {
+	normalized := strings.TrimSpace(value)
+	if normalized == "" {
+		return 0, false
+	}
+	parsed, err := strconv.ParseFloat(normalized, 64)
+	if err != nil {
+		return 0, false
+	}
+	if parsed < 0 || parsed > 100 {
+		return 0, false
+	}
+	return parsed, true
+}
+
+func resolveCommissionRateFromSettings(settings *models.PlatformSettings, tier CleanerTier) (float64, bool) {
+	if settings == nil {
+		return 0, false
+	}
+
+	if percent, ok := parsePlatformPercent(settings.FeeSplitPlatformPercent); ok {
+		return percent / 100, true
+	}
+
+	switch tier {
+	case TierTopProvider:
+		if settings.TopProviderCommissionRate > 0 {
+			return settings.TopProviderCommissionRate, true
+		}
+	case TierLoyalProvider:
+		if settings.LoyalProviderCommissionRate > 0 {
+			return settings.LoyalProviderCommissionRate, true
+		}
+	default:
+		if settings.StandardCommissionRate > 0 {
+			return settings.StandardCommissionRate, true
+		}
+	}
+
+	return 0, false
+}
+
 // GetCommissionRateByTier returns the commission rate for a specific tier
 func GetCommissionRateByTier(tier CleanerTier, db *gorm.DB) float64 {
 	if db == nil {
@@ -81,14 +125,11 @@ func GetCommissionRateByTier(tier CleanerTier, db *gorm.DB) float64 {
 		return 0.20 // fallback to default
 	}
 
-	switch tier {
-	case TierTopProvider:
-		return settings.TopProviderCommissionRate
-	case TierLoyalProvider:
-		return settings.LoyalProviderCommissionRate
-	default:
-		return settings.StandardCommissionRate
+	if rate, ok := resolveCommissionRateFromSettings(settings, tier); ok {
+		return rate
 	}
+
+	return 0.20
 }
 
 func GetActiveCommissionRule(cleanerID *string, db *gorm.DB) (*models.CommissionRule, error) {
@@ -171,16 +212,15 @@ func ListPlatformCommissionRules() (map[string]interface{}, error) {
 		return nil, err
 	}
 
-	var currentDefault *models.CommissionRule
-	for _, rule := range rules {
-		if rule.IsActive {
-			currentDefault = &rule
-			break
-		}
+	settings, err := GetPlatformSettings()
+	if err != nil {
+		return nil, err
 	}
 
-	if currentDefault == nil && len(rules) > 0 {
-		currentDefault = &rules[0]
+	currentDefault := &models.CommissionRule{
+		Rate:     settings.StandardCommissionRate,
+		TierName: func() *string { name := "standard"; return &name }(),
+		IsActive: true,
 	}
 
 	return map[string]interface{}{

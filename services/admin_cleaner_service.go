@@ -474,13 +474,13 @@ func GetCommissionRateAndSource(cleanerID uuid.UUID, db *gorm.DB) (float64, stri
 		return 0.0, "unknown"
 	}
 
-	if rule != nil {
+	if rule != nil && rule.CleanerID != nil && *rule.CleanerID == cleanerID {
 		return rule.Rate, "override"
 	}
 
-	var defaultRule models.CommissionRule
-	if err := db.Where("cleaner_id IS NULL AND is_active = ?", true).First(&defaultRule).Error; err == nil {
-		return defaultRule.Rate, "default"
+	tier, err := GetCleanerTier(cleanerID.String(), db)
+	if err == nil {
+		return GetCommissionRateByTier(tier, db), "platform_settings"
 	}
 
 	return 0.20, "default"

@@ -31,16 +31,18 @@ func GetCommissionRate(cleanerID string, db *gorm.DB) float64 {
 		db = database.DB
 	}
 
-	// First check if there's a specific override rule for this cleaner
-	rule, err := GetActiveCommissionRule(&cleanerID, db)
-	if err == nil && rule != nil {
-		return rule.Rate
+	if cleanerID != "" {
+		if uid, err := uuid.Parse(cleanerID); err == nil {
+			rule, err := GetActiveCommissionRule(&cleanerID, db)
+			if err == nil && rule != nil && rule.CleanerID != nil && *rule.CleanerID == uid {
+				return rule.Rate
+			}
+		}
 	}
 
-	// Otherwise calculate based on cleaner tier
+	// Use platform settings as the authoritative source for default commission behavior.
 	tier, err := GetCleanerTier(cleanerID, db)
 	if err != nil {
-		// Fallback to standard rate on error
 		return 0.20
 	}
 
