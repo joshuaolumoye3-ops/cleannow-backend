@@ -250,8 +250,23 @@ func OverrideBookingStatus(bookingID, newStatus, reason string) error {
 		}
 
 		if isCancelledBookingStatus(normalizedStatus) {
-			if _, err := ensureCancelledBookingRefundAndPayout(tx, &booking, reason); err != nil {
+			refund, err := ensureCancelledBookingRefundAndPayout(tx, &booking, reason)
+			if err != nil {
 				return err
+			}
+			// Create a chat message entry so the client sees a message about the
+			// admin cancellation in the booking chat thread.
+			if refund != nil {
+				message := &models.ChatMessage{
+					BookingID:   booking.ID,
+					SenderID:    booking.ClientID,
+					SenderRole:  "client",
+					MessageType: "text",
+					Content:     fmt.Sprintf("Your booking was cancelled by an admin. %s", reason),
+				}
+				if err := tx.Create(message).Error; err != nil {
+					return err
+				}
 			}
 		}
 
