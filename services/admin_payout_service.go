@@ -85,7 +85,8 @@ func ListAdminPayouts(status, cleanerID, dateFrom, dateTo string, page, limit in
 	}
 
 	var total int64
-	if err := query.Count(&total).Error; err != nil {
+	countQuery := query.Session(&gorm.Session{})
+	if err := countQuery.Count(&total).Error; err != nil {
 		return nil, nil, err
 	}
 
