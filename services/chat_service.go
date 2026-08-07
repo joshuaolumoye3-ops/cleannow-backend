@@ -25,13 +25,13 @@ const defaultConversationPageSize = 20
 const maxConversationPageSize = 50
 
 var allowedChatStatuses = map[string]bool{
-	"CONFIRMED":          true,
-	"ON_THE_WAY":         true,
-	"IN_PROGRESS":        true,
-	"DISPUTED":           true,
-	"REVIEWING":          true,
-	"REVIEWED":           true,
-	"COMPLETED":          true,
+	"CONFIRMED":             true,
+	"ON_THE_WAY":            true,
+	"IN_PROGRESS":           true,
+	"DISPUTED":              true,
+	"REVIEWING":             true,
+	"REVIEWED":              true,
+	"COMPLETED":             true,
 	"CANCELLED_FULL_REFUND": true,
 	"CANCELLED_WITH_FEE":    true,
 	"BOOKING_EXPIRED":       true,
