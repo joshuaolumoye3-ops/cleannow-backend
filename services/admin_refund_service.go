@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cleaners/cleannow-backend/config"
 	"github.com/cleaners/cleannow-backend/database"
 	"github.com/cleaners/cleannow-backend/models"
 	"github.com/google/uuid"
@@ -178,12 +179,14 @@ func ApproveAdminRefund(refundID, notes, adminID string) error {
 		tx.Rollback()
 		return err
 	}
-	if payment.ProviderReference == nil || strings.TrimSpace(*payment.ProviderReference) == "" {
-		tx.Rollback()
-		return errors.New("payment provider reference is required to process a refund")
+	if payment.Provider != "stripe" {
+		if payment.ProviderReference == nil || strings.TrimSpace(*payment.ProviderReference) == "" {
+			tx.Rollback()
+			return errors.New("payment provider reference is required to process a refund")
+		}
 	}
 
-	if err := performProviderRefund(payment.Provider, *payment.ProviderReference, refund.Amount); err != nil {
+	if err := performProviderRefund(payment, refund.Amount); err != nil {
 		tx.Rollback()
 		return err
 	}
@@ -272,11 +275,36 @@ func RejectAdminRefund(refundID, reason, adminID string) error {
 	return nil
 }
 
-func performProviderRefund(provider, providerReference string, amount int64) error {
-	if strings.TrimSpace(providerReference) == "" {
+func performProviderRefund(payment models.Payment, amount int64) error {
+	if amount <= 0 {
+		return errors.New("refund amount must be greater than zero")
+	}
+
+	if payment.Provider == "stripe" {
+		if config.App.StripeSecretKey == "" {
+			return nil
+		}
+		ref := ""
+		if payment.StripePaymentIntentID != nil {
+			ref = strings.TrimSpace(*payment.StripePaymentIntentID)
+		}
+		if ref == "" && payment.ProviderReference != nil {
+			ref = strings.TrimSpace(*payment.ProviderReference)
+		}
+		if ref == "" {
+			return errors.New("missing stripe payment intent reference")
+		}
+		_, err := CreateStripeRefund(ref, amount, config.App.StripeCurrency, map[string]string{"source": "booking_refund"})
+		return err
+	}
+
+	providerReference := ""
+	if payment.ProviderReference != nil {
+		providerReference = strings.TrimSpace(*payment.ProviderReference)
+	}
+	if providerReference == "" {
 		return errors.New("missing provider reference")
 	}
 	// TODO: integrate real Flutterwave/Paystack refund API using provider_reference.
-	// For now the stub simulates success if provider_reference exists.
 	return nil
 }

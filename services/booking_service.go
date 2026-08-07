@@ -239,8 +239,8 @@ func buildCreateBookingResponse(clientID, bookingID uuid.UUID, paymentResp *dto.
 	return &dto.CreateBookingResponse{
 		BookingDetailResponse: *detail,
 		PaymentStatus:         paymentResp.PaymentStatus,
-		Charged:                paymentResp.Charged,
-		CheckoutURL:            paymentResp.CheckoutURL,
+		Charged:               paymentResp.Charged,
+		CheckoutURL:           paymentResp.CheckoutURL,
 	}, nil
 }
 
@@ -848,6 +848,52 @@ func GetBookingAvailableExtras(clientID, bookingID uuid.UUID) (*dto.BookingAvail
 		ServiceID: booking.ServiceID.String(),
 		Extras:    items,
 	}, nil
+}
+
+func SubmitRefundAccountDetails(clientID, bookingID uuid.UUID, accountDetails string) error {
+	trimmedDetails := strings.TrimSpace(accountDetails)
+	if trimmedDetails == "" {
+		return errors.New("account details are required")
+	}
+
+	var booking models.Booking
+	if err := database.DB.First(&booking, "id = ?", bookingID).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return errors.New("booking not found")
+		}
+		return err
+	}
+	if booking.ClientID != clientID {
+		return errors.New("booking not owned by this client")
+	}
+
+	var refund models.Refund
+	if err := database.DB.Where("booking_id = ? AND status = ?", booking.ID, "pending").Order("created_at desc").First(&refund).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return errors.New("no pending refund request found for this booking")
+		}
+		return err
+	}
+
+	now := time.Now()
+	refund.ClientAccountDetails = trimmedDetails
+	refund.ClientAccountDetailsSubmittedAt = &now
+	if err := database.DB.Save(&refund).Error; err != nil {
+		return err
+	}
+
+	message := &models.ChatMessage{
+		BookingID:   booking.ID,
+		SenderID:    clientID,
+		SenderRole:  "client",
+		MessageType: "text",
+		Content:     "I submitted my refund account details for review.",
+	}
+	if err := database.DB.Create(message).Error; err != nil {
+		return err
+	}
+
+	return nil
 }
 
 func CancelBooking(clientID, bookingID uuid.UUID, reason string) (*models.Refund, error) {

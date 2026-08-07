@@ -245,7 +245,21 @@ func OverrideBookingStatus(bookingID, newStatus, reason string) error {
 		if booking.Status == normalizedStatus {
 			return createAdminBookingStatusLog(tx, &booking, normalizedStatus, reason)
 		}
-		return TransitionBookingStatus(tx, &booking, normalizedStatus, reason, "admin")
+		if err := TransitionBookingStatus(tx, &booking, normalizedStatus, reason, "admin"); err != nil {
+			return err
+		}
+
+		statusBody := fmt.Sprintf("The booking status was updated to %s by an admin.", normalizedStatus)
+		data := map[string]interface{}{"booking_id": booking.ID.String(), "status": normalizedStatus}
+		if err := DispatchNotification(DispatchParams{UserID: booking.ClientID.String(), EventType: models.EventAdminMessage, Title: "Booking status updated", Body: statusBody, Data: data}, tx); err != nil {
+			return err
+		}
+		if booking.CleanerID != nil {
+			if err := DispatchNotification(DispatchParams{UserID: booking.CleanerID.String(), EventType: models.EventAdminMessage, Title: "Booking status updated", Body: statusBody, Data: data}, tx); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 
@@ -354,7 +368,7 @@ func RequestBookingRefundDetails(bookingID, reason string) error {
 			SenderID:    booking.ClientID,
 			SenderRole:  "client",
 			MessageType: "text",
-			Content: fmt.Sprintf("Admin requested your bank account details to process the refund for this booking. %s", trimmedReason),
+			Content:     fmt.Sprintf("Admin requested your bank account details to process the refund for this booking. %s", trimmedReason),
 		}
 		if err := tx.Create(message).Error; err != nil {
 			return err

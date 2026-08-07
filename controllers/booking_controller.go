@@ -12,6 +12,10 @@ import (
 	"github.com/google/uuid"
 )
 
+type submitRefundAccountDetailsRequest struct {
+	AccountDetails string `json:"account_details" binding:"required,min=1"`
+}
+
 func GetBookingJobProgress(c *gin.Context) {
 	bookingIDParam := c.Param("id")
 	bookingID, err := uuid.Parse(bookingIDParam)
@@ -365,6 +369,37 @@ func ModifyBooking(c *gin.Context) {
 	}
 
 	utils.Success(c, http.StatusOK, "booking modified", booking)
+}
+
+func SubmitRefundAccountDetails(c *gin.Context) {
+	bookingIDParam := c.Param("id")
+	bookingID, err := uuid.Parse(bookingIDParam)
+	if err != nil {
+		utils.BadRequest(c, "invalid booking id", map[string]string{"id": "must be a valid UUID"})
+		return
+	}
+
+	var req submitRefundAccountDetailsRequest
+	if !bindJSON(c, &req) {
+		return
+	}
+
+	clientID, err := getUserIDFromContext(c)
+	if err != nil {
+		utils.Unauthorized(c, "invalid user context")
+		return
+	}
+
+	if err := services.SubmitRefundAccountDetails(clientID, bookingID, req.AccountDetails); err != nil {
+		if strings.Contains(err.Error(), "not found") {
+			utils.NotFound(c, err.Error())
+			return
+		}
+		utils.BadRequest(c, err.Error(), nil)
+		return
+	}
+
+	utils.Success(c, http.StatusOK, "refund account details submitted", nil)
 }
 
 func CancelBooking(c *gin.Context) {

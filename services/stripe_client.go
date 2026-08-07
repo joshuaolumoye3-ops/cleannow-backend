@@ -31,6 +31,7 @@ import (
 // out of full PCI-DSS scope.
 
 var stripeAPIBase = "https://api.stripe.com/v1"
+
 const stripeAPIVersion = "2024-06-20"
 
 var stripeHTTPClient = &http.Client{Timeout: 20 * time.Second}
@@ -266,6 +267,38 @@ func CreateStripeCheckoutSetupSession(customerID, successURL, cancelURL string, 
 		return "", "", errors.New("stripe did not return a checkout session url")
 	}
 	return id, u, nil
+}
+
+func CreateStripeRefund(paymentIntentID string, amount int64, currency string, metadata map[string]string) (string, error) {
+	if paymentIntentID == "" {
+		return "", errors.New("payment intent id is required")
+	}
+	if amount <= 0 {
+		return "", errors.New("refund amount must be greater than zero")
+	}
+
+	curr := strings.ToLower(currency)
+	if curr == "" {
+		curr = "usd"
+	}
+
+	form := url.Values{}
+	form.Set("payment_intent", paymentIntentID)
+	form.Set("amount", strconv.FormatInt(toStripeSmallestUnit(amount, curr), 10))
+	for k, v := range metadata {
+		form.Set("metadata["+k+"]", v)
+	}
+
+	result, err := stripeDo(http.MethodPost, "/refunds", form)
+	if err != nil {
+		return "", err
+	}
+
+	id, _ := result["id"].(string)
+	if id == "" {
+		return "", errors.New("stripe did not return a refund id")
+	}
+	return id, nil
 }
 
 // VerifyStripeWebhookSignature implements Stripe's documented webhook

@@ -20,6 +20,7 @@ func RegisterBookingRoutes(rg *gin.RouterGroup) {
 		bookingRoutes.GET(":id/tracking", controllers.GetBookingTracking)
 		bookingRoutes.GET(":id/available-extras", controllers.GetBookingAvailableExtras)
 		bookingRoutes.PUT(":id/modify", controllers.ModifyBooking)
+		bookingRoutes.POST(":id/refund-account-details", controllers.SubmitRefundAccountDetails)
 		bookingRoutes.DELETE(":id/cancel", controllers.CancelBooking)
 		bookingRoutes.POST(":id/review", controllers.ReviewBooking)
 		bookingRoutes.GET(":id/job-progress", controllers.GetBookingJobProgress)
