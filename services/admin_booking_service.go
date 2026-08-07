@@ -223,7 +223,8 @@ func GetAdminBookingDetail(bookingID string) (map[string]interface{}, error) {
 }
 
 func OverrideBookingStatus(bookingID, newStatus, reason string) error {
-	if !isValidBookingStatus(newStatus) {
+	normalizedStatus := normalizeAdminBookingStatus(newStatus)
+	if !isValidBookingStatus(normalizedStatus) {
 		return fmt.Errorf("invalid booking status: %s", newStatus)
 	}
 
@@ -241,10 +242,134 @@ func OverrideBookingStatus(bookingID, newStatus, reason string) error {
 	}
 
 	return database.DB.Transaction(func(tx *gorm.DB) error {
-		if booking.Status == newStatus {
-			return createAdminBookingStatusLog(tx, &booking, newStatus, reason)
+		if booking.Status == normalizedStatus {
+			return createAdminBookingStatusLog(tx, &booking, normalizedStatus, reason)
 		}
-		return TransitionBookingStatus(tx, &booking, newStatus, reason, "admin")
+		return TransitionBookingStatus(tx, &booking, normalizedStatus, reason, "admin")
+	})
+}
+
+func DeleteBooking(bookingID, reason string) error {
+	bookingUUID, err := uuid.Parse(bookingID)
+	if err != nil {
+		return errors.New("invalid booking id")
+	}
+
+	trimmedReason := strings.TrimSpace(reason)
+	if trimmedReason == "" {
+		return errors.New("reason is required")
+	}
+
+	var booking models.Booking
+	if err := database.DB.First(&booking, "id = ?", bookingUUID).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return errors.New("booking not found")
+		}
+		return err
+	}
+
+	return database.DB.Transaction(func(tx *gorm.DB) error {
+		if booking.DeletedAt.Valid {
+			return errors.New("booking already deleted")
+		}
+
+		targetStatus := string(dto.BookingStatusCancelledFullRefund)
+		if booking.Status == string(dto.BookingStatusCancelledWithFee) || booking.Status == string(dto.BookingStatusCancelledFullRefund) || booking.Status == string(dto.BookingStatusBookingExpired) {
+			targetStatus = booking.Status
+		}
+
+		if err := TransitionBookingStatus(tx, &booking, targetStatus, trimmedReason, "admin"); err != nil {
+			return err
+		}
+
+		var payment models.Payment
+		if booking.PaymentID != nil {
+			if err := tx.First(&payment, "id = ?", *booking.PaymentID).Error; err == nil {
+				var existingRefunded int64
+				if err := tx.Model(&models.Refund{}).
+					Where("booking_id = ?", booking.ID).
+					Select("COALESCE(SUM(amount), 0)").
+					Scan(&existingRefunded).Error; err != nil {
+					return err
+				}
+				if existingRefunded <= 0 && payment.Amount > 0 {
+					refundAmount := booking.TotalPrice
+					if payment.Amount > 0 && payment.Amount < refundAmount {
+						refundAmount = payment.Amount
+					}
+					refund := &models.Refund{
+						BookingID:   booking.ID,
+						PaymentID:   *booking.PaymentID,
+						Amount:      refundAmount,
+						FeeDeducted: 0,
+						Reason:      trimmedReason,
+						Status:      "pending",
+					}
+					if err := tx.Create(refund).Error; err != nil {
+						return err
+					}
+				}
+			}
+		}
+
+		if err := tx.Delete(&booking).Error; err != nil {
+			return err
+		}
+
+		return DispatchNotification(DispatchParams{
+			UserID:    booking.ClientID.String(),
+			EventType: models.EventRefundDetailsRequested,
+			Title:     "Booking removed by admin",
+			Body:      fmt.Sprintf("Your booking was removed by admin and a refund request is being prepared. %s", trimmedReason),
+			Data: map[string]interface{}{
+				"booking_id": booking.ID.String(),
+				"category":   "refund",
+			},
+		}, tx)
+	})
+}
+
+func RequestBookingRefundDetails(bookingID, reason string) error {
+	bookingUUID, err := uuid.Parse(bookingID)
+	if err != nil {
+		return errors.New("invalid booking id")
+	}
+
+	trimmedReason := strings.TrimSpace(reason)
+	if trimmedReason == "" {
+		return errors.New("reason is required")
+	}
+
+	var booking models.Booking
+	if err := database.DB.First(&booking, "id = ?", bookingUUID).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return errors.New("booking not found")
+		}
+		return err
+	}
+
+	return database.DB.Transaction(func(tx *gorm.DB) error {
+		message := &models.ChatMessage{
+			BookingID:   booking.ID,
+			SenderID:    booking.ClientID,
+			SenderRole:  "client",
+			MessageType: "text",
+			Content: fmt.Sprintf("Admin requested your bank account details to process the refund for this booking. %s", trimmedReason),
+		}
+		if err := tx.Create(message).Error; err != nil {
+			return err
+		}
+
+		return DispatchNotification(DispatchParams{
+			UserID:    booking.ClientID.String(),
+			EventType: models.EventRefundDetailsRequested,
+			Title:     "Refund details requested",
+			Body:      "Please share your bank account details so the refund can be processed.",
+			Data: map[string]interface{}{
+				"booking_id": booking.ID.String(),
+				"category":   "refund",
+			},
+		}, tx)
 	})
 }
 

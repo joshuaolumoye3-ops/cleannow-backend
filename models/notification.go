@@ -30,6 +30,7 @@ const (
 	EventPayoutProcessed                      = "payout_processed"
 	EventPayoutRequested                      = "payout_requested"
 	EventRefundRejected                       = "refund_rejected"
+	EventRefundDetailsRequested               = "refund_details_requested"
 )
 
 type Notification struct {

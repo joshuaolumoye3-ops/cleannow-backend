@@ -14,5 +14,7 @@ func RegisterAdminBookingRoutes(rg *gin.RouterGroup) {
 		bookings.POST(":id/override-cleaner", admin.OverrideBookingCleaner)
 		bookings.POST(":id/force-cancel", admin.ForceCancelBooking)
 		bookings.POST(":id/issue-refund", admin.IssueBookingRefund)
+		bookings.POST(":id/delete", admin.DeleteBooking)
+		bookings.POST(":id/request-refund-details", admin.RequestBookingRefundDetails)
 	}
 }

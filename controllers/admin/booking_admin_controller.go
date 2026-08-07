@@ -44,6 +44,14 @@ type adminIssueRefundRequest struct {
 	Reason string `json:"reason" binding:"required,min=1"`
 }
 
+type adminDeleteBookingRequest struct {
+	Reason string `json:"reason" binding:"required,min=1"`
+}
+
+type adminRequestRefundDetailsRequest struct {
+	Reason string `json:"reason" binding:"required,min=1"`
+}
+
 func ListAdminBookings(c *gin.Context) {
 	var req adminBookingListRequest
 	if err := c.ShouldBindQuery(&req); err != nil {
@@ -170,4 +178,44 @@ func IssueBookingRefund(c *gin.Context) {
 	}
 
 	utils.Success(c, http.StatusOK, "refund issued", refund)
+}
+
+func DeleteBooking(c *gin.Context) {
+	bookingID := c.Param("id")
+	if _, err := uuid.Parse(bookingID); err != nil {
+		utils.BadRequest(c, "invalid booking id", nil)
+		return
+	}
+
+	var req adminDeleteBookingRequest
+	if !controllers.BindJSON(c, &req) {
+		return
+	}
+
+	if err := services.DeleteBooking(bookingID, req.Reason); err != nil {
+		utils.BadRequest(c, err.Error(), nil)
+		return
+	}
+
+	utils.Success(c, http.StatusOK, "booking deleted", nil)
+}
+
+func RequestBookingRefundDetails(c *gin.Context) {
+	bookingID := c.Param("id")
+	if _, err := uuid.Parse(bookingID); err != nil {
+		utils.BadRequest(c, "invalid booking id", nil)
+		return
+	}
+
+	var req adminRequestRefundDetailsRequest
+	if !controllers.BindJSON(c, &req) {
+		return
+	}
+
+	if err := services.RequestBookingRefundDetails(bookingID, req.Reason); err != nil {
+		utils.BadRequest(c, err.Error(), nil)
+		return
+	}
+
+	utils.Success(c, http.StatusOK, "refund details requested", nil)
 }

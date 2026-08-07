@@ -24,6 +24,23 @@ const (
 	PaymentStatusRefunded = "refunded"
 )
 
+func normalizeAdminBookingStatus(status string) string {
+	switch strings.ToUpper(strings.TrimSpace(status)) {
+	case "PENDING", "PENDING_PAYMENT":
+		return string(dto.BookingStatusPendingPayment)
+	case "CONFIRMED":
+		return string(dto.BookingStatusConfirmed)
+	case "COMPLETED":
+		return string(dto.BookingStatusCompleted)
+	case "CANCELLED", "CANCELLED_FULL_REFUND":
+		return string(dto.BookingStatusCancelledFullRefund)
+	case "CANCELLED_WITH_FEE":
+		return string(dto.BookingStatusCancelledWithFee)
+	default:
+		return strings.TrimSpace(status)
+	}
+}
+
 // TransitionBookingStatus updates a booking status and writes a corresponding status log row.
 func TransitionBookingStatus(tx *gorm.DB, booking *models.Booking, toStatus string, reason string, actor string) error {
 	fromStatus := booking.Status
