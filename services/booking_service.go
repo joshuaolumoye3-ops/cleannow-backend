@@ -961,11 +961,15 @@ func ensureCancelledBookingRefundAndPayout(tx *gorm.DB, booking *models.Booking,
 	}
 
 	bankSnapshot := ""
-	if snapshot, err := SnapshotBankDetail(booking.CleanerID.String(), tx); err == nil {
-		bankSnapshot = snapshot
+	var rate float64
+	if booking.CleanerID != nil {
+		if snapshot, err := SnapshotBankDetail(booking.CleanerID.String(), tx); err == nil {
+			bankSnapshot = snapshot
+		}
+		rate = GetCommissionRate(booking.CleanerID.String(), tx)
+	} else {
+		rate = GetCommissionRate("", tx)
 	}
-
-	rate := GetCommissionRate(booking.CleanerID.String(), tx)
 	commission := int64(float64(payoutAmount) * rate)
 	net := payoutAmount - commission
 	holdReason := "Refund details pending"

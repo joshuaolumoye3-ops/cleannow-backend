@@ -27,7 +27,11 @@ func calculateCommissionBreakdown(amount int64, cleanerID *uuid.UUID) (commissio
 	}
 
 	if cleanerID == nil || *cleanerID == uuid.Nil {
-		rateUsed = 0.20
+		// No cleaner assigned — resolve platform default rate from commission service
+		rateUsed = GetCommissionRate("", nil)
+		if rateUsed <= 0 {
+			rateUsed = 0.20
+		}
 		commission = int64(float64(amount) * rateUsed)
 		return commission, amount - commission, rateUsed
 	}
