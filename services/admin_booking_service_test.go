@@ -258,3 +258,113 @@ func TestOverrideBookingStatusCreatesHeldPayoutUntilRefundDetailsAreSubmitted(t 
 		t.Fatalf("expected hold reason to be cleared, got %v", payouts[0].HoldReason)
 	}
 }
+
+func TestOverrideBookingStatusCreatesHeldPayoutWhenPaymentIsNotCaptured(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open("file:"+uuid.NewString()+"?mode=memory&cache=shared"), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("opening sqlite db: %v", err)
+	}
+	if err := db.AutoMigrate(
+		&models.Booking{},
+		&models.Refund{},
+		&models.Payment{},
+		&models.Payout{},
+		&models.BookingStatusLog{},
+		&models.Notification{},
+		&models.NotificationSettings{},
+		&models.PlatformSettings{},
+		&models.BankDetail{},
+	); err != nil {
+		t.Fatalf("migrating models: %v", err)
+	}
+	if err := db.Exec(`CREATE TABLE chat_messages (
+		id CHAR(36) PRIMARY KEY,
+		booking_id CHAR(36) NOT NULL,
+		sender_id CHAR(36) NOT NULL,
+		sender_role TEXT NOT NULL,
+		content TEXT,
+		message_type VARCHAR(20) NOT NULL DEFAULT 'text',
+		is_read BOOLEAN NOT NULL DEFAULT false,
+		read_at DATETIME,
+		file_url VARCHAR(1000),
+		file_name VARCHAR(255),
+		file_size INTEGER,
+		file_mime_type VARCHAR(120),
+		file_public_id VARCHAR(255),
+		has_booking_tag BOOLEAN NOT NULL DEFAULT false,
+		tag_service_name VARCHAR(255),
+		tag_scheduled_date VARCHAR(20),
+		tag_scheduled_time VARCHAR(20),
+		tag_status VARCHAR(50),
+		created_at DATETIME
+	)`).Error; err != nil {
+		t.Fatalf("creating chat_messages table: %v", err)
+	}
+
+	originalDB := database.DB
+	database.DB = db
+	defer func() { database.DB = originalDB }()
+
+	clientID := uuid.New()
+	cleanerID := uuid.New()
+	bookingID := uuid.New()
+	paymentID := uuid.New()
+
+	if err := db.Create(&models.BankDetail{
+		ID:            uuid.New(),
+		CleanerID:     cleanerID,
+		BankName:      "Test Bank",
+		AccountName:   "Cleaner Name",
+		AccountNumber: "12345678",
+	}).Error; err != nil {
+		t.Fatalf("creating bank detail: %v", err)
+	}
+
+	booking := models.Booking{
+		ID:         bookingID,
+		ClientID:   clientID,
+		CleanerID:  &cleanerID,
+		Status:     "CONFIRMED",
+		TotalPrice: 12000,
+	}
+	if err := db.Create(&booking).Error; err != nil {
+		t.Fatalf("creating booking: %v", err)
+	}
+
+	payment := models.Payment{
+		ID:                      paymentID,
+		BookingID:               bookingID,
+		ClientID:                clientID,
+		Amount:                  12000,
+		Status:                  PaymentStatusPending,
+		Provider:                "stripe",
+		StripeCheckoutSessionID: nil,
+	}
+	if err := db.Create(&payment).Error; err != nil {
+		t.Fatalf("creating payment: %v", err)
+	}
+
+	booking.PaymentID = &paymentID
+	if err := db.Save(&booking).Error; err != nil {
+		t.Fatalf("updating booking payment id: %v", err)
+	}
+
+	adminID := uuid.New()
+	if err := OverrideBookingStatus(bookingID.String(), "CANCELLED_FULL_REFUND", "admin cancelled", adminID.String()); err != nil {
+		t.Fatalf("OverrideBookingStatus() error = %v", err)
+	}
+
+	var payouts []models.Payout
+	if err := db.Where("cleaner_id = ?", cleanerID).Find(&payouts).Error; err != nil {
+		t.Fatalf("fetching payouts: %v", err)
+	}
+	if len(payouts) != 1 {
+		t.Fatalf("expected a held payout to be created, got %d", len(payouts))
+	}
+	if payouts[0].Status != "held" {
+		t.Fatalf("expected payout status held, got %s", payouts[0].Status)
+	}
+	if payouts[0].Amount != 12000 {
+		t.Fatalf("expected payout amount 12000, got %d", payouts[0].Amount)
+	}
+}

@@ -896,19 +896,19 @@ func ensureCancelledBookingRefundAndPayout(tx *gorm.DB, booking *models.Booking,
 		}
 	}
 
-	refund := &models.Refund{
-		BookingID:   booking.ID,
-		PaymentID:   paymentID,
-		Amount:      refundAmount,
-		FeeDeducted: feeDeducted,
-		Reason:      reason,
-		Status:      "pending",
-	}
-	if refund.Amount <= 0 || refund.PaymentID == uuid.Nil {
-		return nil, nil
-	}
-	if err := tx.Create(refund).Error; err != nil {
-		return nil, err
+	var refund *models.Refund
+	if refundAmount > 0 && paymentID != uuid.Nil {
+		refund = &models.Refund{
+			BookingID:   booking.ID,
+			PaymentID:   paymentID,
+			Amount:      refundAmount,
+			FeeDeducted: feeDeducted,
+			Reason:      reason,
+			Status:      "pending",
+		}
+		if err := tx.Create(refund).Error; err != nil {
+			return nil, err
+		}
 	}
 
 	if booking.CleanerID == nil {
@@ -919,12 +919,12 @@ func ensureCancelledBookingRefundAndPayout(tx *gorm.DB, booking *models.Booking,
 	paymentLoaded := false
 	if booking.PaymentID != nil {
 		if err := tx.First(&payment, "id = ?", *booking.PaymentID).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return refund, nil
+			if !errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil, err
 			}
-			return nil, err
+		} else {
+			paymentLoaded = true
 		}
-		paymentLoaded = true
 	}
 
 	var existingPayouts []models.Payout
@@ -952,7 +952,11 @@ func ensureCancelledBookingRefundAndPayout(tx *gorm.DB, booking *models.Booking,
 		}
 	}
 
-	if !paymentLoaded || payment.Status != PaymentStatusCaptured {
+	payoutAmount := booking.TotalPrice
+	if paymentLoaded && payment.Amount > 0 {
+		payoutAmount = payment.Amount
+	}
+	if payoutAmount <= 0 {
 		return refund, nil
 	}
 
@@ -962,12 +966,12 @@ func ensureCancelledBookingRefundAndPayout(tx *gorm.DB, booking *models.Booking,
 	}
 
 	rate := GetCommissionRate(booking.CleanerID.String(), tx)
-	commission := int64(float64(payment.Amount) * rate)
-	net := payment.Amount - commission
+	commission := int64(float64(payoutAmount) * rate)
+	net := payoutAmount - commission
 	holdReason := "Refund details pending"
 	payout := &models.Payout{
 		CleanerID:          *booking.CleanerID,
-		Amount:             payment.Amount,
+		Amount:             payoutAmount,
 		NetAmount:          net,
 		FeeDeducted:        0,
 		Status:             "held",
@@ -983,13 +987,15 @@ func ensureCancelledBookingRefundAndPayout(tx *gorm.DB, booking *models.Booking,
 		return nil, err
 	}
 
-	if payment.PayoutID == nil {
-		payment.PayoutID = &payout.ID
-	}
-	payment.HeldForPayout = true
-	payment.PayoutHoldReason = &holdReason
-	if err := tx.Save(&payment).Error; err != nil {
-		return nil, err
+	if paymentLoaded {
+		if payment.PayoutID == nil {
+			payment.PayoutID = &payout.ID
+		}
+		payment.HeldForPayout = true
+		payment.PayoutHoldReason = &holdReason
+		if err := tx.Save(&payment).Error; err != nil {
+			return nil, err
+		}
 	}
 
 	return refund, nil
