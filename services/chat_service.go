@@ -519,19 +519,6 @@ func buildConversationSummary(bookingID, userID uuid.UUID, db *gorm.DB) (*Conver
 		return nil, err
 	}
 
-	otherUserID := booking.ClientID
-	if booking.ClientID == userID {
-		if booking.CleanerID == nil {
-			return nil, fmt.Errorf("no counterpart for booking %s", bookingID)
-		}
-		otherUserID = *booking.CleanerID
-	}
-
-	var otherUser models.User
-	if err := db.Select("id, full_name, profile_photo_url").First(&otherUser, "id = ?", otherUserID).Error; err != nil {
-		return nil, err
-	}
-
 	var serviceName string
 	_ = db.Table("services").Select("name").Where("id = ?", booking.ServiceID).Scan(&serviceName).Error
 	if serviceName == "" {
@@ -541,6 +528,37 @@ func buildConversationSummary(bookingID, userID uuid.UUID, db *gorm.DB) (*Conver
 	var lastMsg models.ChatMessage
 	if err := db.Where("booking_id = ?", bookingID).Order("created_at desc, id desc").First(&lastMsg).Error; err != nil {
 		return nil, err
+	}
+
+	// Determine who the "other" party in this thread is. Normally this is the
+	// booking's client/cleaner counterpart, but a booking can have chat activity
+	// (e.g. an admin cancellation message) before a cleaner is ever assigned, or
+	// after cancellation leaves CleanerID unset. In that case fall back to
+	// whoever actually sent the other side of the conversation instead of
+	// erroring out and silently dropping the conversation from the list.
+	otherUserID := booking.ClientID
+	haveCounterpart := true
+	if booking.ClientID == userID {
+		if booking.CleanerID != nil {
+			otherUserID = *booking.CleanerID
+		} else if lastMsg.SenderID != userID {
+			otherUserID = lastMsg.SenderID
+		} else {
+			haveCounterpart = false
+		}
+	}
+
+	otherUserName := "Admin"
+	var photoURL *string
+	if haveCounterpart {
+		var otherUser models.User
+		if err := db.Select("id, full_name, profile_photo_url").First(&otherUser, "id = ?", otherUserID).Error; err != nil {
+			return nil, err
+		}
+		otherUserName = otherUser.FullName
+		if otherUser.ProfilePhotoURL != "" {
+			photoURL = &otherUser.ProfilePhotoURL
+		}
 	}
 
 	lastMessagePreview := lastMsg.Content
@@ -559,15 +577,10 @@ func buildConversationSummary(bookingID, userID uuid.UUID, db *gorm.DB) (*Conver
 		Where("booking_id = ? AND sender_id != ? AND is_read = ?", bookingID, userID, false).
 		Count(&unreadCount).Error
 
-	var photoURL *string
-	if otherUser.ProfilePhotoURL != "" {
-		photoURL = &otherUser.ProfilePhotoURL
-	}
-
 	return &ConversationSummary{
 		BookingID:       booking.ID.String(),
-		OtherUserID:     otherUser.ID.String(),
-		OtherUserName:   otherUser.FullName,
+		OtherUserID:     otherUserID.String(),
+		OtherUserName:   otherUserName,
 		OtherUserPhoto:  photoURL,
 		ServiceName:     serviceName,
 		BookingStatus:   booking.Status,
