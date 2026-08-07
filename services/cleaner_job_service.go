@@ -438,7 +438,12 @@ func GetAvailableJobDetail(bookingID string, cleanerID uuid.UUID) (map[string]in
 	}
 
 	// compute platform amount and cleaner earnings using commission settings
-	rate := GetCommissionRate(booking.CleanerID.String(), nil)
+	var rate float64
+	if booking.CleanerID != nil {
+		rate = GetCommissionRate(booking.CleanerID.String(), nil)
+	} else {
+		rate = GetCommissionRate("", nil)
+	}
 	platformAmount := int64(float64(booking.TotalPrice) * rate)
 	whatYouGet := booking.TotalPrice - platformAmount
 	earnings := whatYouGet
@@ -452,7 +457,7 @@ func GetAvailableJobDetail(bookingID string, cleanerID uuid.UUID) (map[string]in
 		"estimated_earnings":  earnings,
 		"what_you_get":        whatYouGet,
 		"platform_amount":     platformAmount,
-		"platform_percentage": 20,
+		"platform_percentage": int(math.Round(rate * 100)),
 		"address": map[string]interface{}{
 			"label":         address.Label,
 			"address_line1": address.AddressLine1,
@@ -670,7 +675,12 @@ func GetCleanerJobDetail(bookingID string, cleanerID uuid.UUID) (map[string]inte
 	}
 
 	// Determine commission rate dynamically using cleaner commission rules / platform settings
-	rate := GetCommissionRate(booking.CleanerID.String(), nil)
+	var rate float64
+	if booking.CleanerID != nil {
+		rate = GetCommissionRate(booking.CleanerID.String(), nil)
+	} else {
+		rate = GetCommissionRate("", nil)
+	}
 	platformAmount := int64(float64(booking.TotalPrice) * rate)
 	whatYouGet := booking.TotalPrice - platformAmount
 	estimatedEarnings := whatYouGet
