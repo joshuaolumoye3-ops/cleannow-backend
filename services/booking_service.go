@@ -850,6 +850,128 @@ func GetBookingAvailableExtras(clientID, bookingID uuid.UUID) (*dto.BookingAvail
 	}, nil
 }
 
+func payoutContainsBookingID(payout *models.Payout, bookingID uuid.UUID) (bool, error) {
+	if payout == nil || payout.BookingIDs == "" {
+		return false, nil
+	}
+
+	var ids []string
+	if err := json.Unmarshal([]byte(payout.BookingIDs), &ids); err != nil {
+		return false, err
+	}
+
+	for _, id := range ids {
+		if id == bookingID.String() {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func ensureCancelledBookingRefundAndPayout(tx *gorm.DB, booking *models.Booking, reason string) (*models.Refund, error) {
+	var existingRefund models.Refund
+	err := tx.Where("booking_id = ?", booking.ID).Order("created_at desc").First(&existingRefund).Error
+	if err == nil {
+		return &existingRefund, nil
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, err
+	}
+
+	refundAmount := booking.TotalPrice
+	feeDeducted := int64(0)
+	paymentID := uuid.Nil
+	if booking.PaymentID != nil {
+		paymentID = *booking.PaymentID
+		var payment models.Payment
+		if err := tx.First(&payment, "id = ?", paymentID).Error; err != nil {
+			if !errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil, err
+			}
+		} else {
+			refundAmount = payment.Amount
+			if payment.Amount > 0 && booking.TotalPrice > 0 && payment.Amount < booking.TotalPrice {
+				feeDeducted = booking.TotalPrice - payment.Amount
+			}
+		}
+	}
+
+	refund := &models.Refund{
+		BookingID:   booking.ID,
+		PaymentID:   paymentID,
+		Amount:      refundAmount,
+		FeeDeducted: feeDeducted,
+		Reason:      reason,
+		Status:      "pending",
+	}
+	if refund.Amount <= 0 || refund.PaymentID == uuid.Nil {
+		return nil, nil
+	}
+	if err := tx.Create(refund).Error; err != nil {
+		return nil, err
+	}
+
+	if booking.CleanerID == nil {
+		return refund, nil
+	}
+
+	var existingPayouts []models.Payout
+	if err := tx.Where("cleaner_id = ? AND status IN ?", *booking.CleanerID, []string{"pending", "held"}).Find(&existingPayouts).Error; err != nil {
+		return nil, err
+	}
+	for _, payout := range existingPayouts {
+		contains, err := payoutContainsBookingID(&payout, booking.ID)
+		if err != nil {
+			return nil, err
+		}
+		if contains {
+			return refund, nil
+		}
+	}
+
+	var payment models.Payment
+	if booking.PaymentID != nil {
+		if err := tx.First(&payment, "id = ?", *booking.PaymentID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return refund, nil
+			}
+			return nil, err
+		}
+	}
+	if payment.Status != PaymentStatusCaptured {
+		return refund, nil
+	}
+
+	bankSnapshot := ""
+	if snapshot, err := SnapshotBankDetail(booking.CleanerID.String(), tx); err == nil {
+		bankSnapshot = snapshot
+	}
+
+	rate := GetCommissionRate(booking.CleanerID.String(), tx)
+	commission := int64(float64(payment.Amount) * rate)
+	net := payment.Amount - commission
+	holdReason := "Refund details pending"
+	payout := &models.Payout{
+		CleanerID:          *booking.CleanerID,
+		Amount:             payment.Amount,
+		NetAmount:          net,
+		FeeDeducted:        0,
+		Status:             "held",
+		Source:             "system",
+		Provider:           "bank",
+		BankDetailSnapshot: bankSnapshot,
+		BookingIDs:         fmt.Sprintf("[\"%s\"]", booking.ID.String()),
+		PeriodStart:        time.Now(),
+		PeriodEnd:          time.Now(),
+		HoldReason:         &holdReason,
+	}
+	if err := tx.Create(payout).Error; err != nil {
+		return nil, err
+	}
+
+	return refund, nil
+}
+
 func SubmitRefundAccountDetails(clientID, bookingID uuid.UUID, accountDetails string) error {
 	trimmedDetails := strings.TrimSpace(accountDetails)
 	if trimmedDetails == "" {
@@ -868,28 +990,56 @@ func SubmitRefundAccountDetails(clientID, bookingID uuid.UUID, accountDetails st
 	}
 
 	var refund models.Refund
-	if err := database.DB.Where("booking_id = ? AND status = ?", booking.ID, "pending").Order("created_at desc").First(&refund).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return errors.New("no pending refund request found for this booking")
+	err := database.DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("booking_id = ? AND status = ?", booking.ID, "pending").Order("created_at desc").First(&refund).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return errors.New("no pending refund request found for this booking")
+			}
+			return err
 		}
-		return err
-	}
 
-	now := time.Now()
-	refund.ClientAccountDetails = trimmedDetails
-	refund.ClientAccountDetailsSubmittedAt = &now
-	if err := database.DB.Save(&refund).Error; err != nil {
-		return err
-	}
+		now := time.Now()
+		refund.ClientAccountDetails = trimmedDetails
+		refund.ClientAccountDetailsSubmittedAt = &now
+		if err := tx.Save(&refund).Error; err != nil {
+			return err
+		}
 
-	message := &models.ChatMessage{
-		BookingID:   booking.ID,
-		SenderID:    clientID,
-		SenderRole:  "client",
-		MessageType: "text",
-		Content:     "I submitted my refund account details for review.",
-	}
-	if err := database.DB.Create(message).Error; err != nil {
+		if booking.CleanerID != nil {
+			var payouts []models.Payout
+			if err := tx.Where("cleaner_id = ?", *booking.CleanerID).Find(&payouts).Error; err != nil {
+				return err
+			}
+			for _, payout := range payouts {
+				contains, err := payoutContainsBookingID(&payout, booking.ID)
+				if err != nil {
+					return err
+				}
+				if !contains || payout.Status != "held" {
+					continue
+				}
+				payout.Status = "pending"
+				payout.HoldReason = nil
+				if err := tx.Save(&payout).Error; err != nil {
+					return err
+				}
+			}
+		}
+
+		message := &models.ChatMessage{
+			BookingID:   booking.ID,
+			SenderID:    clientID,
+			SenderRole:  "client",
+			MessageType: "text",
+			Content:     "I submitted my refund account details for review.",
+		}
+		if err := tx.Create(message).Error; err != nil {
+			return err
+		}
+
+		return nil
+	})
+	if err != nil {
 		return err
 	}
 

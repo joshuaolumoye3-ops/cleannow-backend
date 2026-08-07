@@ -249,6 +249,12 @@ func OverrideBookingStatus(bookingID, newStatus, reason string) error {
 			return err
 		}
 
+		if isCancelledBookingStatus(normalizedStatus) {
+			if _, err := ensureCancelledBookingRefundAndPayout(tx, &booking, reason); err != nil {
+				return err
+			}
+		}
+
 		statusBody := fmt.Sprintf("The booking status was updated to %s by an admin.", normalizedStatus)
 		data := map[string]interface{}{"booking_id": booking.ID.String(), "status": normalizedStatus}
 		if err := DispatchNotification(DispatchParams{UserID: booking.ClientID.String(), EventType: models.EventAdminMessage, Title: "Booking status updated", Body: statusBody, Data: data}, tx); err != nil {
@@ -440,6 +446,15 @@ func OverrideBookingCleaner(bookingID, cleanerID, reason string) error {
 	})
 }
 
+func isCancelledBookingStatus(status string) bool {
+	switch status {
+	case string(dto.BookingStatusCancelledFullRefund), string(dto.BookingStatusCancelledWithFee), string(dto.BookingStatusBookingExpired):
+		return true
+	default:
+		return false
+	}
+}
+
 func ForceCancelBooking(bookingID, reason string, refundAmount *int64) (*models.Refund, error) {
 	bookingUUID, err := uuid.Parse(bookingID)
 	if err != nil {
@@ -490,6 +505,12 @@ func ForceCancelBooking(bookingID, reason string, refundAmount *int64) (*models.
 				Status:      "pending",
 			}
 			if err := tx.Create(refund).Error; err != nil {
+				return err
+			}
+		} else {
+			var err error
+			refund, err = ensureCancelledBookingRefundAndPayout(tx, &booking, reason)
+			if err != nil {
 				return err
 			}
 		}
