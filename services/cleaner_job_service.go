@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"strings"
 	"time"
 
@@ -333,7 +334,9 @@ func GetAvailableJobs(cleanerID uuid.UUID, query AvailableJobsQuery) (map[string
 			continue
 		}
 
-		earnings := (r.TotalPrice * 80) / 100
+		// compute earnings dynamically based on cleaner's commission rate
+		rate := GetCommissionRate(cleanerID.String(), nil)
+		earnings := int64(float64(r.TotalPrice) * (1 - rate))
 		timeRemaining := 0
 		if r.ExpiresAt.Valid {
 			timeRemaining = int(r.ExpiresAt.Time.Sub(now).Seconds())
@@ -434,9 +437,11 @@ func GetAvailableJobDetail(bookingID string, cleanerID uuid.UUID) (map[string]in
 		return nil, err
 	}
 
-	platformAmount := (booking.TotalPrice * 20) / 100
+	// compute platform amount and cleaner earnings using commission settings
+	rate := GetCommissionRate(booking.CleanerID.String(), nil)
+	platformAmount := int64(float64(booking.TotalPrice) * rate)
 	whatYouGet := booking.TotalPrice - platformAmount
-	earnings := (booking.TotalPrice * 80) / 100
+	earnings := whatYouGet
 	return map[string]interface{}{
 		"booking_id":          booking.ID,
 		"service_name":        service.Name,
@@ -664,9 +669,11 @@ func GetCleanerJobDetail(bookingID string, cleanerID uuid.UUID) (map[string]inte
 		return nil, err
 	}
 
-	platformAmount := (booking.TotalPrice * 20) / 100
+	// Determine commission rate dynamically using cleaner commission rules / platform settings
+	rate := GetCommissionRate(booking.CleanerID.String(), nil)
+	platformAmount := int64(float64(booking.TotalPrice) * rate)
 	whatYouGet := booking.TotalPrice - platformAmount
-	estimatedEarnings := (booking.TotalPrice * 80) / 100
+	estimatedEarnings := whatYouGet
 
 	return map[string]interface{}{
 		"booking_id": booking.ID,
@@ -695,7 +702,7 @@ func GetCleanerJobDetail(bookingID string, cleanerID uuid.UUID) (map[string]inte
 		"estimated_earnings":  estimatedEarnings,
 		"what_you_get":        whatYouGet,
 		"platform_amount":     platformAmount,
-		"platform_percentage": 20,
+		"platform_percentage": int(math.Round(rate * 100)),
 	}, nil
 }
 
@@ -1145,7 +1152,8 @@ func queryJobSummaries(cleanerID uuid.UUID, statuses []string, includeFullAddres
 				"country":       r.Country,
 			}
 		}
-		earnings := (r.TotalPrice * 80) / 100
+		rate := GetCommissionRate(cleanerID.String(), nil)
+		earnings := int64(float64(r.TotalPrice) * (1 - rate))
 		result = append(result, map[string]interface{}{
 			"booking_id":     r.BookingID,
 			"service_name":   r.ServiceName,
@@ -1192,7 +1200,8 @@ func queryCompletedJobs(cleanerID uuid.UUID, page, limit int) ([]map[string]inte
 
 	result := make([]map[string]interface{}, 0, len(rows))
 	for _, r := range rows {
-		earnings := (r.TotalPrice * 80) / 100
+		rate := GetCommissionRate(cleanerID.String(), nil)
+		earnings := int64(float64(r.TotalPrice) * (1 - rate))
 		result = append(result, map[string]interface{}{
 			"booking_id":     r.BookingID,
 			"service_name":   r.ServiceName,
