@@ -152,6 +152,17 @@ func GetAdminPayoutDetail(payoutID string) (map[string]interface{}, error) {
 		return nil, err
 	}
 
+	var refundRows []models.Refund
+	refundTotal := int64(0)
+	if len(bookingIDs) > 0 {
+		if err := database.DB.Where("booking_id IN ?", bookingIDs).Order("created_at asc").Find(&refundRows).Error; err != nil {
+			return nil, err
+		}
+		for _, refund := range refundRows {
+			refundTotal += refund.Amount
+		}
+	}
+
 	bookings := make([]payoutBookingSummary, 0, len(bookingIDs))
 	if len(bookingIDs) > 0 {
 		var rows []struct {
@@ -204,6 +215,8 @@ func GetAdminPayoutDetail(payoutID string) (map[string]interface{}, error) {
 		"paid_at":              payout.PaidAt,
 		"created_at":           payout.CreatedAt,
 		"hold_reason":          payout.HoldReason,
+		"refund_total":         refundTotal,
+		"refunds":              refundRows,
 		"bookings":             bookings,
 	}
 

@@ -2,6 +2,7 @@ package services
 
 import (
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
 	"time"
@@ -18,6 +19,25 @@ func resolveRevenueAmount(bookingTotal int64, paymentAmount *int64, paymentStatu
 		return *paymentAmount
 	}
 	return bookingTotal
+}
+
+func calculateCommissionBreakdown(amount int64, cleanerID *uuid.UUID) (commission int64, net int64, rateUsed float64) {
+	if amount <= 0 {
+		return 0, 0, 0
+	}
+
+	if cleanerID == nil || *cleanerID == uuid.Nil {
+		rateUsed = 0.20
+		commission = int64(float64(amount) * rateUsed)
+		return commission, amount - commission, rateUsed
+	}
+
+	rateUsed = GetCommissionRate(cleanerID.String(), nil)
+	if rateUsed <= 0 {
+		rateUsed = 0.20
+	}
+	commission = int64(float64(amount) * rateUsed)
+	return commission, amount - commission, rateUsed
 }
 
 func GetAdminRevenueSummary() (map[string]interface{}, error) {
@@ -311,15 +331,13 @@ func GetAdminTransactionDetail(paymentID string) (map[string]interface{}, error)
 		}
 		result["booking"] = bookingSummary
 
-		var paymentCommission int64
-		var netEarnings int64
-		if booking.CleanerID != nil {
-			rate := GetCommissionRate(booking.CleanerID.String(), nil)
-			paymentCommission = int64(float64(payment.Amount) * rate)
-			netEarnings = payment.Amount - paymentCommission
+		baseAmount := payment.Amount
+		if baseAmount <= 0 {
+			baseAmount = booking.TotalPrice
 		}
+		paymentCommission, netEarnings, _ := calculateCommissionBreakdown(baseAmount, booking.CleanerID)
 		result["earnings"] = map[string]interface{}{
-			"gross":      payment.Amount,
+			"gross":      baseAmount,
 			"commission": paymentCommission,
 			"net":        netEarnings,
 		}
@@ -330,6 +348,32 @@ func GetAdminTransactionDetail(paymentID string) (map[string]interface{}, error)
 		return nil, err
 	}
 	result["refunds"] = refunds
+	result["refundable_amount"] = payment.Amount
+	if len(refunds) > 0 {
+		var refundedTotal int64
+		for _, refund := range refunds {
+			refundedTotal += refund.Amount
+		}
+		result["refundable_amount"] = payment.Amount - refundedTotal
+	}
+	if booking.Status != "" && !isCancelledBookingStatus(booking.Status) {
+		result["refundable_amount"] = int64(0)
+	}
+
+	result["payment"] = map[string]interface{}{
+		"id":                 payment.ID,
+		"booking_id":         payment.BookingID,
+		"client_id":          payment.ClientID,
+		"amount":             payment.Amount,
+		"status":             payment.Status,
+		"provider":           payment.Provider,
+		"provider_reference": payment.ProviderReference,
+		"held_for_payout":    payment.HeldForPayout,
+		"payout_hold_reason": payment.PayoutHoldReason,
+		"payout_id":          payment.PayoutID,
+		"created_at":         payment.CreatedAt,
+		"refundable_amount":  result["refundable_amount"],
+	}
 
 	if payment.PayoutID != nil {
 		var payout models.Payout
@@ -344,6 +388,13 @@ func GetAdminTransactionDetail(paymentID string) (map[string]interface{}, error)
 func IssuePaymentRefund(paymentID string, amount int64, reason, actor string, db *gorm.DB) (*models.Refund, error) {
 	if db == nil {
 		db = database.DB
+	}
+
+	if strings.TrimSpace(reason) == "" {
+		return nil, errors.New("refund reason is required")
+	}
+	if amount <= 0 {
+		return nil, errors.New("refund amount must be greater than zero")
 	}
 
 	pid, err := uuid.Parse(paymentID)
@@ -361,7 +412,13 @@ func IssuePaymentRefund(paymentID string, amount int64, reason, actor string, db
 
 	var booking models.Booking
 	if err := db.First(&booking, "id = ?", payment.BookingID).Error; err != nil {
-		return nil, err
+		return nil, errors.New("associated booking not found")
+	}
+	if !isCancelledBookingStatus(booking.Status) {
+		return nil, fmt.Errorf("refunds are only allowed for cancelled bookings; current booking status is %q", booking.Status)
+	}
+	if payment.Status == "refunded" {
+		return nil, errors.New("this payment has already been fully refunded")
 	}
 
 	var alreadyRefunded int64
@@ -372,8 +429,12 @@ func IssuePaymentRefund(paymentID string, amount int64, reason, actor string, db
 		return nil, err
 	}
 
-	if amount > payment.Amount-alreadyRefunded {
-		return nil, errors.New("refund amount exceeds remaining refundable balance")
+	remainingRefundable := payment.Amount - alreadyRefunded
+	if remainingRefundable <= 0 {
+		return nil, errors.New("no refundable amount remains for this payment")
+	}
+	if amount > remainingRefundable {
+		return nil, fmt.Errorf("refund amount exceeds remaining refundable balance: requested %d, remaining %d", amount, remainingRefundable)
 	}
 
 	refund := &models.Refund{
@@ -388,6 +449,12 @@ func IssuePaymentRefund(paymentID string, amount int64, reason, actor string, db
 	if err := db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Create(refund).Error; err != nil {
 			return err
+		}
+		if payment.Status == "captured" || payment.Status == "held" {
+			payment.Status = "refunded"
+			if err := tx.Save(&payment).Error; err != nil {
+				return err
+			}
 		}
 		return createAdminBookingStatusLog(tx, &booking, booking.Status, reason)
 	}); err != nil {
