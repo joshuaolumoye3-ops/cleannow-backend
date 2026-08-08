@@ -3,6 +3,7 @@ package services
 import (
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -55,17 +56,19 @@ func GetAdminCleaners(ctx *gin.Context, query dto.AdminCleanerListQuery) (interf
 
 	cleaners := make([]map[string]interface{}, 0, len(results))
 	for _, row := range results {
-		rate, _ := GetCommissionRateAndSource(row.ID, nil)
+		rate, tier, _ := GetCommissionRateAndSource(row.ID, nil)
 		cleaners = append(cleaners, map[string]interface{}{
-			"id":              row.ID,
-			"full_name":       row.FullName,
-			"email":           row.Email,
-			"phone_number":    row.PhoneNumber,
-			"status":          row.Status,
-			"created_at":      row.CreatedAt,
-			"average_rating":  row.AverageRating,
-			"completed_jobs":  row.TotalJobs,
-			"commission_rate": rate,
+			"id":                    row.ID,
+			"full_name":             row.FullName,
+			"email":                 row.Email,
+			"phone_number":          row.PhoneNumber,
+			"status":                row.Status,
+			"created_at":            row.CreatedAt,
+			"average_rating":        row.AverageRating,
+			"completed_jobs":        row.TotalJobs,
+			"tier":                  tier,
+			"commission_rate":       rate,
+			"commission_percentage": int(math.Round(rate * 100)),
 		})
 	}
 
@@ -114,17 +117,19 @@ func ListAdminCleaners(status, search string, page, limit int) ([]map[string]int
 
 	items := make([]map[string]interface{}, 0, len(results))
 	for _, row := range results {
-		rate, _ := GetCommissionRateAndSource(row.ID, nil)
+		rate, tier, _ := GetCommissionRateAndSource(row.ID, nil)
 		items = append(items, map[string]interface{}{
-			"id":              row.ID,
-			"full_name":       row.FullName,
-			"email":           row.Email,
-			"phone_number":    row.PhoneNumber,
-			"status":          row.Status,
-			"created_at":      row.CreatedAt,
-			"average_rating":  row.AverageRating,
-			"completed_jobs":  row.TotalJobs,
-			"commission_rate": rate,
+			"id":                    row.ID,
+			"full_name":             row.FullName,
+			"email":                 row.Email,
+			"phone_number":          row.PhoneNumber,
+			"status":                row.Status,
+			"created_at":            row.CreatedAt,
+			"average_rating":        row.AverageRating,
+			"completed_jobs":        row.TotalJobs,
+			"tier":                  tier,
+			"commission_rate":       rate,
+			"commission_percentage": int(math.Round(rate * 100)),
 		})
 	}
 
@@ -157,7 +162,7 @@ func GetAdminCleanerDetail(ctx *gin.Context, cleanerID string) (interface{}, err
 		return nil, err
 	}
 
-	rate, source := GetCommissionRateAndSource(id, nil)
+	rate, tier, source := GetCommissionRateAndSource(id, nil)
 
 	var activeBookings int64
 	database.DB.Model(&models.Booking{}).
@@ -188,9 +193,11 @@ func GetAdminCleanerDetail(ctx *gin.Context, cleanerID string) (interface{}, err
 			"is_active":         profile.IsActive,
 			"average_rating":    profile.AverageRating,
 			"completed_jobs":    profile.TotalJobsCompleted,
-			"active_bookings":   activeBookings,
-			"commission_rate":   rate,
-			"commission_source": source,
+			"active_bookings":       activeBookings,
+			"tier":                  tier,
+			"commission_rate":       rate,
+			"commission_percentage": int(math.Round(rate * 100)),
+			"commission_source":     source,
 			"bank_details":      bankDetail,
 			"services":          servicesList,
 			"documents":         documents,
@@ -464,24 +471,36 @@ func getCleanerCommissionRule(cleanerID uuid.UUID, db *gorm.DB) (*models.Commiss
 	return GetActiveCommissionRule(&id, db)
 }
 
-func GetCommissionRateAndSource(cleanerID uuid.UUID, db *gorm.DB) (float64, string) {
+// GetCommissionRateAndSource resolves the effective commission rate for a specific
+// cleaner, along with the tier that rate is based on and where it came from.
+//
+// Resolution order matches GetCommissionRate (wallet_service.go):
+//  1. A per-cleaner override rule (commission_rules.cleaner_id = this cleaner)
+//  2. The platform-wide default override rule (commission_rules.cleaner_id IS NULL),
+//     set via PUT /api/v1/admin/commission
+//  3. The cleaner's tier-based commission rate from platform settings
+func GetCommissionRateAndSource(cleanerID uuid.UUID, db *gorm.DB) (float64, CleanerTier, string) {
 	if db == nil {
 		db = database.DB
 	}
 
+	tier, tierErr := GetCleanerTier(cleanerID.String(), db)
+	if tierErr != nil {
+		tier = TierStandard
+	}
+
 	rule, err := getCleanerCommissionRule(cleanerID, db)
-	if err != nil {
-		return 0.0, "unknown"
+	if err == nil && rule != nil && rule.CleanerID != nil && *rule.CleanerID == cleanerID {
+		return rule.Rate, tier, "override"
 	}
 
-	if rule != nil && rule.CleanerID != nil && *rule.CleanerID == cleanerID {
-		return rule.Rate, "override"
+	if defaultRule, err := GetActiveCommissionRule(nil, db); err == nil && defaultRule != nil && defaultRule.CleanerID == nil {
+		return defaultRule.Rate, tier, "platform_default"
 	}
 
-	tier, err := GetCleanerTier(cleanerID.String(), db)
-	if err == nil {
-		return GetCommissionRateByTier(tier, db), "platform_settings"
+	if tierErr == nil {
+		return GetCommissionRateByTier(tier, db), tier, "platform_settings"
 	}
 
-	return 0.20, "default"
+	return 0.20, TierStandard, "default"
 }

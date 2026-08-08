@@ -213,13 +213,40 @@ func GetAdminBookingDetail(bookingID string) (map[string]interface{}, error) {
 	// Determine commission rate dynamically using cleaner commission rules / platform settings.
 	// Nil-guard booking.CleanerID since it's not assigned until a cleaner accepts the job.
 	var rate float64
+	appliedTier := TierStandard
 	if booking.CleanerID != nil {
 		rate = GetCommissionRate(booking.CleanerID.String(), nil)
+		if t, err := GetCleanerTier(booking.CleanerID.String(), nil); err == nil {
+			appliedTier = t
+		}
 	} else {
 		rate = GetCommissionRate("", nil)
 	}
 	platformAmount := int64(float64(booking.TotalPrice) * rate)
 	cleanerNetAmount := booking.TotalPrice - platformAmount
+
+	// Full tier-rate schedule (standard / loyal provider / top provider), each as both
+	// a percentage and the amount it translates to for this booking's total_price.
+	// Shown regardless of whether a cleaner is assigned yet, so admins can see the
+	// whole commission structure and how it applies to this specific booking.
+	standardRate := GetCommissionRateByTier(TierStandard, nil)
+	loyalRate := GetCommissionRateByTier(TierLoyalProvider, nil)
+	topRate := GetCommissionRateByTier(TierTopProvider, nil)
+
+	commissionBreakdown := map[string]interface{}{
+		"standard": map[string]interface{}{
+			"percentage": int(math.Round(standardRate * 100)),
+			"amount":     int64(float64(booking.TotalPrice) * standardRate),
+		},
+		"loyal_provider": map[string]interface{}{
+			"percentage": int(math.Round(loyalRate * 100)),
+			"amount":     int64(float64(booking.TotalPrice) * loyalRate),
+		},
+		"top_provider": map[string]interface{}{
+			"percentage": int(math.Round(topRate * 100)),
+			"amount":     int64(float64(booking.TotalPrice) * topRate),
+		},
+	}
 
 	return map[string]interface{}{
 		"booking":              booking,
@@ -231,9 +258,11 @@ func GetAdminBookingDetail(bookingID string) (map[string]interface{}, error) {
 		"refunds":              refunds,
 		"review":               review,
 		"status_logs":          booking.StatusLogs,
+		"applied_tier":         appliedTier,
 		"platform_percentage":  int(math.Round(rate * 100)),
 		"platform_amount":      platformAmount,
 		"cleaner_net_amount":   cleanerNetAmount,
+		"commission_breakdown": commissionBreakdown,
 	}, nil
 }
 
