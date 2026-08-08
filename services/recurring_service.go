@@ -24,6 +24,84 @@ type recurringExtraSnapshot struct {
 	Quantity       int       `json:"quantity"`
 }
 
+// OpenNextRecurringOccurrence lets a client explicitly open (and pay for)
+// the next occurrence of a weekly/monthly recurring series, once the
+// current occurrence has finished. Per product decision, only weekly/
+// monthly series work this way — the client drives each occurrence
+// one at a time rather than the whole series being pre-billed — one_time
+// bookings never call this at all (they have no series).
+//
+// Guards against double-booking/double-charging:
+//   - The series must belong to this client and be "active".
+//   - The most recent generated booking in the series must already be in a
+//     terminal completed state (COMPLETED/REVIEWED) — you can't open next
+//     week's job while this week's is still open, unpaid, or in progress.
+//   - If a next occurrence was already opened (e.g. a retried request),
+//     this returns that existing one instead of creating a duplicate.
+//
+// Once payment succeeds, the existing Stripe webhook path
+// (payment_webhook_service.go / stripe_payment_service.go) automatically
+// calls TriggerMatchingEngineByID exactly as it does for any other paid
+// booking — so cleaners are notified the same way a first-time booking
+// notifies them, with no special-casing needed here.
+func OpenNextRecurringOccurrence(clientID, seriesID uuid.UUID) (*dto.CreateBookingResponse, error) {
+	var series models.RecurringSeries
+	if err := database.DB.First(&series, "id = ? AND client_id = ?", seriesID, clientID).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, errors.New("recurring series not found")
+		}
+		return nil, err
+	}
+	if series.Status != models.RecurringSeriesStatusActive {
+		return nil, errors.New("this recurring series is not active")
+	}
+
+	var lastBooking models.Booking
+	err := database.DB.Where("recurring_series_id = ?", series.ID).
+		Order("scheduled_date desc, scheduled_time desc").
+		First(&lastBooking).Error
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, err
+	}
+
+	if err == nil {
+		switch lastBooking.Status {
+		case string(dto.BookingStatusCompleted), string(dto.BookingStatusReviewed):
+			// current occurrence is done — safe to open the next one.
+		case string(dto.BookingStatusDraft), string(dto.BookingStatusPendingPayment):
+			// A next occurrence already exists and just hasn't been paid
+			// yet — return it instead of generating a second one.
+			paymentResp, err := InitiatePaymentForBooking(clientID, lastBooking.ID)
+			if err != nil {
+				return nil, fmt.Errorf("initiating payment: %w", err)
+			}
+			return buildCreateBookingResponse(clientID, lastBooking.ID, paymentResp)
+		case string(dto.BookingStatusCancelledFullRefund), string(dto.BookingStatusCancelledWithFee), string(dto.BookingStatusBookingExpired):
+			// the most recent occurrence fell through — still fine to open
+			// a fresh one.
+		default:
+			return nil, errors.New("the current occurrence must be completed before opening the next one")
+		}
+	}
+
+	if err := GenerateNextBooking(series.ID.String(), nil); err != nil {
+		return nil, fmt.Errorf("opening next occurrence: %w", err)
+	}
+
+	var nextBooking models.Booking
+	if err := database.DB.Where("recurring_series_id = ?", series.ID).
+		Order("scheduled_date desc, scheduled_time desc").
+		First(&nextBooking).Error; err != nil {
+		return nil, err
+	}
+
+	paymentResp, err := InitiatePaymentForBooking(clientID, nextBooking.ID)
+	if err != nil {
+		return nil, fmt.Errorf("initiating payment: %w", err)
+	}
+	return buildCreateBookingResponse(clientID, nextBooking.ID, paymentResp)
+}
+
 func GenerateUpcomingBookings(seriesID string, count int, db *gorm.DB) error {
 	if count <= 0 {
 		return nil

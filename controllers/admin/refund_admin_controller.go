@@ -20,6 +20,11 @@ type adminRefundListRequest struct {
 
 type adminRefundApproveRequest struct {
 	Notes string `json:"notes" binding:"omitempty"`
+	// DeductionPercent: platform fee the admin chooses to keep, 0-100.
+	// Omit or send 0 for a full refund to the client (existing default
+	// behavior). E.g. 20 on a €200 refund keeps €40 as platform fee and
+	// sends the client €160.
+	DeductionPercent *float64 `json:"deduction_percentage" binding:"omitempty,gte=0,lte=100"`
 }
 
 type adminRefundRejectRequest struct {
@@ -76,7 +81,7 @@ func ApproveAdminRefund(c *gin.Context) {
 		return
 	}
 
-	if err := services.ApproveAdminRefund(refundID, req.Notes, adminID); err != nil {
+	if err := services.ApproveAdminRefund(refundID, req.Notes, adminID, req.DeductionPercent); err != nil {
 		utils.BadRequest(c, err.Error(), nil)
 		return
 	}

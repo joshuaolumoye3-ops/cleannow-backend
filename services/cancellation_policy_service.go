@@ -104,6 +104,17 @@ func resolveCancellationWindowHours(primary, fallbackOne, fallbackTwo, defaultVa
 	return defaultValue
 }
 
+// parseCancellationFeeAmount parses a currency string from platform settings
+// (e.g. "20.00") into the app's internal amount representation.
+//
+// NOTE: amounts throughout this codebase (Booking.TotalPrice, Payment.Amount,
+// Refund.Amount, etc.) are stored as WHOLE major currency units (150 means
+// €150.00) — see toStripeSmallestUnit's doc comment in stripe_payment_service.go,
+// which only multiplies by 100 at the point of calling Stripe. This function
+// previously also multiplied by 100 here, effectively double-converting and
+// treating "20.00" (meant as €20) as 2000 — vastly larger than most booking
+// totals, which silently zeroed out every late-cancellation fee (the refund
+// clamps to 0 once feeDeducted exceeds total_price). Do not multiply by 100 here.
 func parseCancellationFeeAmount(amount string) int64 {
 	normalized := strings.TrimSpace(amount)
 	if normalized == "" {
@@ -113,7 +124,7 @@ func parseCancellationFeeAmount(amount string) int64 {
 	if err != nil {
 		return 0
 	}
-	return int64(math.Round(parsed * 100))
+	return int64(math.Round(parsed))
 }
 
 func combineScheduledDateTime(date time.Time, scheduledTime string) (time.Time, error) {

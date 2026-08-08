@@ -38,6 +38,31 @@ func GetRecurringSeries(c *gin.Context) {
 	utils.Success(c, http.StatusOK, "recurring series retrieved", out)
 }
 
+// OpenNextRecurringOccurrence lets the client open (and pay for) the next
+// occurrence of a weekly/monthly series once the current one is complete.
+func OpenNextRecurringOccurrence(c *gin.Context) {
+	seriesIDStr := c.Param("series_id")
+	seriesID, err := uuid.Parse(seriesIDStr)
+	if err != nil {
+		utils.BadRequest(c, "invalid series_id", nil)
+		return
+	}
+
+	clientID, err := getUserIDFromContext(c)
+	if err != nil {
+		utils.Fail(c, http.StatusUnauthorized, "unauthorized", nil)
+		return
+	}
+
+	resp, err := services.OpenNextRecurringOccurrence(clientID, seriesID)
+	if err != nil {
+		utils.BadRequest(c, err.Error(), nil)
+		return
+	}
+
+	utils.Success(c, http.StatusOK, "next occurrence opened", resp)
+}
+
 func PauseRecurringSeries(c *gin.Context) {
 	seriesID := c.Param("series_id")
 	if _, err := uuid.Parse(seriesID); err != nil {

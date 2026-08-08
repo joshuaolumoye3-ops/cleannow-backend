@@ -24,17 +24,25 @@ type Payout struct {
 	Amount             int64          `gorm:"not null" json:"amount"`
 	FeeDeducted        int64          `gorm:"default:0" json:"fee_deducted"`
 	NetAmount          int64          `gorm:"not null" json:"net_amount"`
-	Status             string         `gorm:"type:varchar(50);not null;index:idx_payout_cleaner_status,priority:2" json:"status"`
+	Status             string         `gorm:"type:varchar(50);not null;index:idx_payout_cleaner_status,priority:2;index:idx_payout_status_created_at,priority:1" json:"status"`
 	Source             string         `gorm:"type:varchar(20);not null;default:'system'" json:"source"`
 	Provider           string         `gorm:"type:varchar(100);not null" json:"provider"`
 	ProviderReference  *string        `gorm:"type:varchar(255)" json:"provider_reference,omitempty"`
 	BankDetailSnapshot string         `gorm:"type:text;not null" json:"bank_detail_snapshot"`
+	// StripeTransferID is set when this payout was actually paid via a real
+	// Stripe Transfer (see processPayoutTransfer); nil means it went out
+	// through the manual bank-transfer path (cleaner not yet connected to
+	// Stripe) or hasn't been paid yet.
+	StripeTransferID   *string        `gorm:"type:varchar(255);index" json:"stripe_transfer_id,omitempty"`
 	BookingIDs         string         `gorm:"type:text;not null" json:"booking_ids"`
 	PeriodStart        time.Time      `gorm:"type:date;not null" json:"period_start"`
 	PeriodEnd          time.Time      `gorm:"type:date;not null" json:"period_end"`
 	PaidAt             *time.Time     `json:"paid_at,omitempty"`
 	HoldReason         *string        `gorm:"type:text" json:"hold_reason,omitempty"`
-	CreatedAt          time.Time      `gorm:"index:idx_payout_cleaner_created_at,priority:2" json:"created_at"`
+	// CreatedAt is also indexed standalone (not just the composite above)
+	// since the payout scheduler cron scans "pending payouts older than N
+	// hours" across all cleaners, not scoped to one cleaner.
+	CreatedAt          time.Time      `gorm:"index:idx_payout_cleaner_created_at,priority:2;index:idx_payout_status_created_at,priority:2" json:"created_at"`
 	UpdatedAt          time.Time      `json:"updated_at"`
 	DeletedAt          gorm.DeletedAt `gorm:"index" json:"-"`
 }

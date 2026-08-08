@@ -3,6 +3,7 @@ package services
 import (
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/cleaners/cleannow-backend/database"
 	"github.com/cleaners/cleannow-backend/models"
 	"github.com/google/uuid"
+	"gorm.io/gorm/clause"
 )
 
 type refundListRow struct {
@@ -153,10 +155,53 @@ func GetAdminRefundDetail(refundID string) (map[string]interface{}, error) {
 	return detail, nil
 }
 
-func ApproveAdminRefund(refundID, notes, adminID string) error {
+// ApproveAdminRefund processes a pending refund, actually moving money back
+// to the client via the payment provider (Stripe).
+//
+// deductionPercent is the admin-chosen platform fee, 0-100 inclusive. It
+// replaces what used to be an implicit, unconfigurable fee: the refund
+// actually sent to the client is recomputed here, server-side, as
+//
+//	fee    = round(refund.Amount * deductionPercent / 100)
+//	payout = refund.Amount - fee
+//
+// nil or 0 means "refund in full" — the existing default behavior, so every
+// caller that doesn't pass a percentage keeps working exactly as before.
+//
+// Security:
+//   - The refund row is locked (SELECT ... FOR UPDATE) for the duration of
+//     the transaction so two concurrent "approve" calls (e.g. a retried
+//     request, or an admin double-clicking) can't both process the same
+//     refund and double-refund the client.
+//   - The refund.Status == "pending" guard (inside the locked transaction)
+//     makes this idempotent: once processed/rejected, re-approval is
+//     rejected outright rather than silently re-refunding.
+//   - The base amount is always refund.Amount as already persisted in the
+//     database — never a client/admin-supplied amount — so a caller cannot
+//     inflate the refund by passing an arbitrary number; only the
+//     percentage (which can only shrink the refund) is attacker/operator
+//     controlled, and it is clamped to [0,100] before use.
+//   - The Stripe secret key never leaves the server; CreateStripeRefund
+//     talks to api.stripe.com directly over TLS using the server-held key.
+func ApproveAdminRefund(refundID, notes, adminID string, deductionPercent *float64) error {
 	rid, err := uuid.Parse(refundID)
 	if err != nil {
 		return errors.New("invalid refund id")
+	}
+
+	pct := 0.0
+	if deductionPercent != nil {
+		pct = *deductionPercent
+	}
+	if pct < 0 || pct > 100 {
+		return errors.New("deduction_percentage must be between 0 and 100")
+	}
+
+	var adminUUID *uuid.UUID
+	if adminID != "" {
+		if id, err := uuid.Parse(adminID); err == nil {
+			adminUUID = &id
+		}
 	}
 
 	tx := database.DB.Begin()
@@ -165,7 +210,7 @@ func ApproveAdminRefund(refundID, notes, adminID string) error {
 	}
 
 	var refund models.Refund
-	if err := tx.First(&refund, "id = ?", rid).Error; err != nil {
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&refund, "id = ?", rid).Error; err != nil {
 		tx.Rollback()
 		return err
 	}
@@ -175,7 +220,7 @@ func ApproveAdminRefund(refundID, notes, adminID string) error {
 	}
 
 	var payment models.Payment
-	if err := tx.First(&payment, "id = ?", refund.PaymentID).Error; err != nil {
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&payment, "id = ?", refund.PaymentID).Error; err != nil {
 		tx.Rollback()
 		return err
 	}
@@ -186,18 +231,48 @@ func ApproveAdminRefund(refundID, notes, adminID string) error {
 		}
 	}
 
-	if err := performProviderRefund(payment, refund.Amount); err != nil {
+	// Recompute the fee/refund split server-side from the amount already
+	// scoped for this refund. The requested refund.Amount (set when the
+	// refund was created, e.g. from the client's cancellation window or an
+	// admin's force-cancel) is the ceiling — the admin's percentage can only
+	// reduce what the client receives from that, never increase it.
+	baseAmount := refund.Amount
+	fee := int64(math.Round(float64(baseAmount) * pct / 100))
+	if fee < 0 {
+		fee = 0
+	}
+	if fee > baseAmount {
+		fee = baseAmount
+	}
+	payoutAmount := baseAmount - fee
+
+	if payoutAmount <= 0 {
+		tx.Rollback()
+		return errors.New("computed refund amount must be greater than zero — lower the deduction percentage")
+	}
+
+	stripeRefundID, err := performProviderRefundWithReference(payment, payoutAmount)
+	if err != nil {
 		tx.Rollback()
 		return err
 	}
 
+	now := time.Now()
+	refund.Amount = payoutAmount
+	refund.FeeDeducted = fee
+	refund.DeductionPercent = pct
+	refund.ApprovedByAdminID = adminUUID
+	refund.ApprovedAt = &now
+	if stripeRefundID != "" {
+		refund.StripeRefundID = &stripeRefundID
+	}
 	refund.Status = "processed"
 	if err := tx.Save(&refund).Error; err != nil {
 		tx.Rollback()
 		return err
 	}
 
-	if refund.Amount >= payment.Amount {
+	if payoutAmount >= payment.Amount {
 		payment.Status = "refunded"
 		if err := tx.Save(&payment).Error; err != nil {
 			tx.Rollback()
@@ -213,11 +288,13 @@ func ApproveAdminRefund(refundID, notes, adminID string) error {
 		UserID:    payment.ClientID.String(),
 		EventType: models.EventAdminMessage,
 		Title:     "Refund approved",
-		Body:      fmt.Sprintf("Your refund request has been approved for %d.", refund.Amount),
+		Body:      fmt.Sprintf("Your refund has been approved for %d.", payoutAmount),
 		Data: map[string]interface{}{
-			"refund_id": refund.ID,
-			"notes":     notes,
-			"admin_id":  adminID,
+			"refund_id":         refund.ID,
+			"notes":             notes,
+			"admin_id":          adminID,
+			"deduction_percent": pct,
+			"fee_deducted":      fee,
 		},
 	}, nil)
 
@@ -275,14 +352,21 @@ func RejectAdminRefund(refundID, reason, adminID string) error {
 	return nil
 }
 
-func performProviderRefund(payment models.Payment, amount int64) error {
+// performProviderRefundWithReference issues the actual refund with the
+// payment provider and returns the provider's refund ID (for Stripe) so it
+// can be stored for audit/reconciliation. Returns ("", nil) for providers
+// that don't have a queryable refund ID (e.g. the not-yet-implemented
+// Flutterwave/Paystack path) or when Stripe isn't configured in this
+// environment (local/dev), in which case the refund is recorded but no
+// external call is made.
+func performProviderRefundWithReference(payment models.Payment, amount int64) (string, error) {
 	if amount <= 0 {
-		return errors.New("refund amount must be greater than zero")
+		return "", errors.New("refund amount must be greater than zero")
 	}
 
 	if payment.Provider == "stripe" {
 		if config.App.StripeSecretKey == "" {
-			return nil
+			return "", nil
 		}
 		ref := ""
 		if payment.StripePaymentIntentID != nil {
@@ -292,10 +376,13 @@ func performProviderRefund(payment models.Payment, amount int64) error {
 			ref = strings.TrimSpace(*payment.ProviderReference)
 		}
 		if ref == "" {
-			return errors.New("missing stripe payment intent reference")
+			return "", errors.New("missing stripe payment intent reference")
 		}
-		_, err := CreateStripeRefund(ref, amount, config.App.StripeCurrency, map[string]string{"source": "booking_refund"})
-		return err
+		stripeRefundID, err := CreateStripeRefund(ref, amount, config.App.StripeCurrency, map[string]string{"source": "booking_refund"})
+		if err != nil {
+			return "", err
+		}
+		return stripeRefundID, nil
 	}
 
 	providerReference := ""
@@ -303,8 +390,8 @@ func performProviderRefund(payment models.Payment, amount int64) error {
 		providerReference = strings.TrimSpace(*payment.ProviderReference)
 	}
 	if providerReference == "" {
-		return errors.New("missing provider reference")
+		return "", errors.New("missing provider reference")
 	}
 	// TODO: integrate real Flutterwave/Paystack refund API using provider_reference.
-	return nil
+	return "", nil
 }

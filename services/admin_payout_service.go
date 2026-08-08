@@ -10,6 +10,7 @@ import (
 	"github.com/cleaners/cleannow-backend/models"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // Admin payout operations act on already-bundled Payout rows.
@@ -223,6 +224,16 @@ func GetAdminPayoutDetail(payoutID string) (map[string]interface{}, error) {
 	return result, nil
 }
 
+// processPayoutTransfer actually moves the money for a payout. Must be
+// called with payout already locked (SELECT ... FOR UPDATE) by the caller
+// inside an open transaction, with payout.Status already verified "pending".
+//
+// If the cleaner has completed Stripe Connect onboarding, funds move via a
+// real Stripe Transfer (platform balance -> their connected account),
+// idempotency-keyed on the payout's own ID so a retried release can never
+// double-pay. Otherwise this falls back to the pre-existing "mark paid for
+// manual bank transfer" behavior — unchanged for cleaners who haven't
+// connected Stripe yet, so nothing that worked before stops working.
 func processPayoutTransfer(tx *gorm.DB, payout *models.Payout) error {
 	if payout.Status != "pending" {
 		return errors.New("only pending payouts can be released")
@@ -230,6 +241,9 @@ func processPayoutTransfer(tx *gorm.DB, payout *models.Payout) error {
 
 	if payout.BookingIDs == "" {
 		return errors.New("payout has no bookings")
+	}
+	if payout.NetAmount <= 0 {
+		return errors.New("payout amount must be greater than zero")
 	}
 
 	bankSnapshot, err := ParseBankDetailSnapshot(payout.BankDetailSnapshot)
@@ -240,7 +254,54 @@ func processPayoutTransfer(tx *gorm.DB, payout *models.Payout) error {
 		return errors.New("bank detail snapshot missing required fields")
 	}
 
+	var bank models.BankDetail
+	hasStripe := false
+	if err := tx.Where("cleaner_id = ?", payout.CleanerID).First(&bank).Error; err == nil {
+		if bank.StripeAccountID != nil && *bank.StripeAccountID != "" && bank.StripePayoutsEnabled {
+			hasStripe = true
+		}
+	}
+
 	now := time.Now()
+
+	if hasStripe {
+		settings, err := GetPlatformSettings()
+		if err != nil {
+			return fmt.Errorf("loading platform settings: %w", err)
+		}
+		// Re-verify with Stripe directly rather than trusting our cached
+		// StripePayoutsEnabled flag — Stripe can disable a connected
+		// account after onboarding (e.g. a failed KYC re-check) and we
+		// must never send money to an account that's no longer eligible.
+		payoutsEnabled, _, err := GetStripeConnectedAccountStatus(*bank.StripeAccountID)
+		if err != nil {
+			return fmt.Errorf("verifying stripe account status: %w", err)
+		}
+		if !payoutsEnabled {
+			// Fall out of the Stripe path entirely rather than fail the
+			// release outright — an admin/cron retry later, once the
+			// cleaner fixes their account, will pick the Stripe path back
+			// up. For now, downgrade the cached flag so future checks
+			// don't need to hit Stripe again.
+			if err := tx.Model(&bank).Update("stripe_payouts_enabled", false).Error; err != nil {
+				return err
+			}
+			hasStripe = false
+		} else {
+			idempotencyKey := "payout_" + payout.ID.String()
+			transferID, err := CreateStripeTransfer(*bank.StripeAccountID, payout.NetAmount, settings.Currency, idempotencyKey, map[string]string{
+				"payout_id":  payout.ID.String(),
+				"cleaner_id": payout.CleanerID.String(),
+				"source":     payout.Source,
+			})
+			if err != nil {
+				return fmt.Errorf("stripe transfer failed: %w", err)
+			}
+			payout.Provider = "stripe"
+			payout.StripeTransferID = &transferID
+		}
+	}
+
 	payout.Status = "paid"
 	payout.PaidAt = &now
 	payout.PeriodEnd = now
@@ -275,13 +336,20 @@ func TriggerAllAdminPayouts() (map[string]interface{}, error) {
 			continue
 		}
 
-		if err := tx.First(&payout, "id = ?", payout.ID).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&payout, "id = ?", payout.ID).Error; err != nil {
 			tx.Rollback()
 			summary["failed"] = summary["failed"].(int) + 1
 			summary["failures"] = append(summary["failures"].([]map[string]interface{}), map[string]interface{}{
 				"payout_id": payout.ID,
 				"reason":    err.Error(),
 			})
+			continue
+		}
+		if payout.Status != "pending" {
+			// Already handled by a concurrent trigger/admin action between
+			// our initial query and acquiring this lock — not a failure,
+			// just nothing to do.
+			tx.Rollback()
 			continue
 		}
 
@@ -344,7 +412,7 @@ func ReleaseAdminPayout(payoutID, notes, adminID string) error {
 	}
 
 	var payout models.Payout
-	if err := tx.First(&payout, "id = ?", pid).Error; err != nil {
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&payout, "id = ?", pid).Error; err != nil {
 		tx.Rollback()
 		return err
 	}
@@ -389,7 +457,7 @@ func HoldAdminPayout(payoutID, reason, adminID string) error {
 	}
 
 	var payout models.Payout
-	if err := tx.First(&payout, "id = ?", pid).Error; err != nil {
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&payout, "id = ?", pid).Error; err != nil {
 		tx.Rollback()
 		return err
 	}

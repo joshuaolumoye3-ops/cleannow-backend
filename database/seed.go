@@ -271,6 +271,7 @@ func SeedPlatformSettings(db *gorm.DB) {
 		AllowRecurring:                true,
 		AllowSameDay:                  true,
 		ExpressJobSurcharge:           true,
+		ExpressJobSurchargeAmount:     "15.00",
 		FreeCancellationWindowHours:   24,
 		LateCancellationFeeAmount:     "20.00",
 		FeeSplitCleanerPercent:        "75",

@@ -22,6 +22,10 @@ type PlatformSettings struct {
 	AllowRecurring      bool `gorm:"not null;default:true" json:"allow_recurring"`
 	AllowSameDay        bool `gorm:"not null;default:true" json:"allow_same_day"`
 	ExpressJobSurcharge bool `gorm:"not null;default:true" json:"express_job_surcharge"`
+	// ExpressJobSurchargeAmount is the flat fee (currency string, e.g.
+	// "15.00") added to a booking's total when the client requests express
+	// service on this order AND express_job_surcharge is enabled above.
+	ExpressJobSurchargeAmount string `gorm:"type:varchar(20);default:'15.00'" json:"express_job_surcharge_amount"`
 	// Cancellation settings
 	EarlyCancellationWindowHours int    `gorm:"not null;default:24" json:"early_cancellation_window_hours"`
 	EarlyCancellationFeeAmount   string `gorm:"type:varchar(20);default:'0.00'" json:"early_cancellation_fee_amount"`

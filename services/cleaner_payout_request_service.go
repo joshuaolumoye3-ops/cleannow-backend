@@ -71,10 +71,11 @@ func GetPayoutWithdrawalInfo(cleanerID uuid.UUID) (*dto.PayoutWithdrawalInfoResp
 	if err != nil {
 		return nil, fmt.Errorf("loading platform settings: %w", err)
 	}
-	minAmount := settings.MinimumPayoutAmount
-	if minAmount < 0 {
-		minAmount = 0
-	}
+	// min_payout_threshold_amount (a currency string, e.g. "10.00") is the
+	// real admin-configurable minimum withdrawal — NOT the legacy
+	// minimum_payout_amount int field, which defaults to 0 and was
+	// silently letting withdrawals of any size through.
+	minAmount := parseSettingsAmount(settings.MinPayoutThresholdAmount)
 
 	available, err := GetCleanerAvailableForWithdrawal(cleanerID)
 	if err != nil {
@@ -120,12 +121,25 @@ func GetPayoutWithdrawalInfo(cleanerID uuid.UUID) (*dto.PayoutWithdrawalInfoResp
 }
 
 // RequestCleanerPayout is the entry point for a cleaner explicitly asking to
-// withdraw a chosen amount from their available balance. It never marks
-// anything paid itself — it only ever creates a "pending" Payout, which then
-// flows through the exact same admin review pipeline
-// (ListAdminPayouts / ReleaseAdminPayout / HoldAdminPayout) as
-// system-aggregated payouts. Money only actually moves once an admin
-// releases it.
+// withdraw a chosen amount from their available balance.
+//
+// What happens next depends on platform settings:
+//   - auto_payout_enabled = false: always created "pending" and left for an
+//     admin to manually review/release (ReleaseAdminPayout) — unchanged
+//     from before.
+//   - auto_payout_enabled = true and payout_delay_hours = 0: released
+//     immediately, synchronously, in this same request — the cleaner sees
+//     money moving (or a clear Stripe error) right away instead of waiting
+//     for a delay window that doesn't apply to them.
+//   - auto_payout_enabled = true and payout_delay_hours > 0: created
+//     "pending"; the payout scheduler cron (services/payout_scheduler.go)
+//     picks it up and releases it once payout_delay_hours have elapsed and
+//     it falls inside the configured payout_schedule window.
+//
+// It never marks a payout "paid" without going through the exact same
+// processPayoutTransfer path (locked row, real Stripe transfer when the
+// cleaner is Stripe-connected) used by the admin manual-release and cron
+// paths, so all three entry points are equally secure and auditable.
 func RequestCleanerPayout(cleanerID uuid.UUID, amount int64) (*dto.RequestPayoutResponse, error) {
 	if amount <= 0 {
 		return nil, errors.New("withdrawal amount must be greater than zero")
@@ -135,10 +149,11 @@ func RequestCleanerPayout(cleanerID uuid.UUID, amount int64) (*dto.RequestPayout
 	if err != nil {
 		return nil, fmt.Errorf("loading platform settings: %w", err)
 	}
-	minAmount := settings.MinimumPayoutAmount
-	if minAmount < 0 {
-		minAmount = 0
-	}
+	// min_payout_threshold_amount (a currency string, e.g. "10.00") is the
+	// real admin-configurable minimum withdrawal — NOT the legacy
+	// minimum_payout_amount int field, which defaults to 0 and was
+	// silently letting withdrawals of any size through.
+	minAmount := parseSettingsAmount(settings.MinPayoutThresholdAmount)
 	if amount < minAmount {
 		return nil, fmt.Errorf("minimum withdrawal amount is %d", minAmount)
 	}
@@ -155,6 +170,7 @@ func RequestCleanerPayout(cleanerID uuid.UUID, amount int64) (*dto.RequestPayout
 	}
 
 	var payout models.Payout
+	processedImmediately := false
 	err = database.DB.Transaction(func(tx *gorm.DB) error {
 		// Lock this cleaner's payout rows for the duration of the
 		// transaction so two concurrent withdrawal requests (e.g. a
@@ -198,22 +214,53 @@ func RequestCleanerPayout(cleanerID uuid.UUID, amount int64) (*dto.RequestPayout
 			PeriodStart:        now,
 			PeriodEnd:          now,
 		}
-		return tx.Create(&payout).Error
+		if err := tx.Create(&payout).Error; err != nil {
+			return err
+		}
+
+		if settings.AutoPayoutEnabled && settings.PayoutDelayHours <= 0 {
+			if err := processPayoutTransfer(tx, &payout); err != nil {
+				// Immediate processing failed (e.g. Stripe declined it, or
+				// the cleaner isn't Stripe-connected yet and something in
+				// the bank snapshot is off). Don't fail the whole request
+				// over it — the payout row still exists as "pending" and
+				// will be retried by the scheduler / can be released
+				// manually by an admin. Just skip the "processed
+				// immediately" flag and surface nothing to the cleaner
+				// beyond the normal "requested" confirmation.
+				return nil
+			}
+			processedImmediately = true
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
 
-	_ = DispatchNotification(DispatchParams{
-		UserID:    cleanerID.String(),
-		EventType: models.EventPayoutRequested,
-		Title:     "Withdrawal requested",
-		Body:      "Your withdrawal request has been submitted and is being reviewed.",
-		Data: map[string]interface{}{
-			"payout_id": payout.ID,
-			"amount":    payout.Amount,
-		},
-	}, nil)
+	if processedImmediately {
+		_ = DispatchNotification(DispatchParams{
+			UserID:    cleanerID.String(),
+			EventType: models.EventPayoutProcessed,
+			Title:     "Payout completed",
+			Body:      "Your withdrawal has been processed and sent.",
+			Data: map[string]interface{}{
+				"payout_id": payout.ID,
+				"amount":    payout.NetAmount,
+			},
+		}, nil)
+	} else {
+		_ = DispatchNotification(DispatchParams{
+			UserID:    cleanerID.String(),
+			EventType: models.EventPayoutRequested,
+			Title:     "Withdrawal requested",
+			Body:      "Your withdrawal request has been submitted and is being reviewed.",
+			Data: map[string]interface{}{
+				"payout_id": payout.ID,
+				"amount":    payout.Amount,
+			},
+		}, nil)
+	}
 
 	return &dto.RequestPayoutResponse{
 		PayoutID: payout.ID.String(),

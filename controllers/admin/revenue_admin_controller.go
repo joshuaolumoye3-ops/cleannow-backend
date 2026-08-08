@@ -28,10 +28,21 @@ type adminTransactionRefundRequest struct {
 	Reason string `json:"reason" binding:"required,min=1"`
 }
 
+type adminRevenueSummaryRequest struct {
+	DateFrom string `form:"date_from" binding:"omitempty,datetime=2006-01-02"`
+	DateTo   string `form:"date_to" binding:"omitempty,datetime=2006-01-02"`
+}
+
 func GetAdminRevenue(c *gin.Context) {
-	summary, err := services.GetAdminRevenueSummary()
+	var req adminRevenueSummaryRequest
+	if err := c.ShouldBindQuery(&req); err != nil {
+		utils.BadRequest(c, "invalid query parameters", utils.ValidationErrors(err))
+		return
+	}
+
+	summary, err := services.GetAdminRevenueSummary(req.DateFrom, req.DateTo)
 	if err != nil {
-		utils.InternalError(c, err.Error())
+		utils.BadRequest(c, err.Error(), nil)
 		return
 	}
 	utils.Success(c, http.StatusOK, "admin revenue summary fetched", summary)

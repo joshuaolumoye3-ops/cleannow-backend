@@ -44,8 +44,41 @@ func calculateCommissionBreakdown(amount int64, cleanerID *uuid.UUID) (commissio
 	return commission, amount - commission, rateUsed
 }
 
-func GetAdminRevenueSummary() (map[string]interface{}, error) {
+// pendingRevenueBookingStatuses are bookings that have captured/held client
+// money and are still in-flight — not yet completed (settled) and not
+// cancelled/expired/failed. Used to project "pending" commission that will
+// become real revenue once these bookings complete.
+var pendingRevenueBookingStatuses = []string{
+	string(dto.BookingStatusPaymentHeld),
+	string(dto.BookingStatusMatching),
+	string(dto.BookingStatusConfirmed),
+	string(dto.BookingStatusOnTheWay),
+	string(dto.BookingStatusInProgress),
+	string(dto.BookingStatusReviewing),
+	string(dto.BookingStatusNotified),
+	string(dto.BookingStatusUnassignedAdminEsc),
+	string(dto.BookingStatusDisputed),
+}
+
+func GetAdminRevenueSummary(dateFrom, dateTo string) (map[string]interface{}, error) {
 	statusFilter := []string{string(dto.BookingStatusCompleted), string(dto.BookingStatusReviewed)}
+
+	var fromTime, toTime *time.Time
+	if dateFrom != "" {
+		from, err := time.Parse("2006-01-02", dateFrom)
+		if err != nil {
+			return nil, errors.New("invalid date_from format; expected YYYY-MM-DD")
+		}
+		fromTime = &from
+	}
+	if dateTo != "" {
+		to, err := time.Parse("2006-01-02", dateTo)
+		if err != nil {
+			return nil, errors.New("invalid date_to format; expected YYYY-MM-DD")
+		}
+		to = to.Add(23*time.Hour + 59*time.Minute + 59*time.Second)
+		toTime = &to
+	}
 
 	type revenueRow struct {
 		BookingID     uuid.UUID
@@ -58,8 +91,7 @@ func GetAdminRevenueSummary() (map[string]interface{}, error) {
 		RevenueDate   time.Time
 	}
 
-	var salesRows []revenueRow
-	if err := database.DB.Table("bookings").Select(`
+	salesQuery := database.DB.Table("bookings").Select(`
 		bookings.id as booking_id,
 		bookings.cleaner_id,
 		bookings.total_price as booking_total,
@@ -72,8 +104,16 @@ func GetAdminRevenueSummary() (map[string]interface{}, error) {
 		Joins("LEFT JOIN payments ON payments.booking_id = bookings.id").
 		Joins("LEFT JOIN services ON services.id = bookings.service_id").
 		Joins("LEFT JOIN users ON users.id = bookings.cleaner_id").
-		Where("bookings.status IN ?", statusFilter).
-		Scan(&salesRows).Error; err != nil {
+		Where("bookings.status IN ?", statusFilter)
+	if fromTime != nil {
+		salesQuery = salesQuery.Where("COALESCE(payments.created_at, bookings.updated_at, bookings.created_at) >= ?", *fromTime)
+	}
+	if toTime != nil {
+		salesQuery = salesQuery.Where("COALESCE(payments.created_at, bookings.updated_at, bookings.created_at) <= ?", *toTime)
+	}
+
+	var salesRows []revenueRow
+	if err := salesQuery.Scan(&salesRows).Error; err != nil {
 		return nil, err
 	}
 
@@ -197,16 +237,69 @@ func GetAdminRevenueSummary() (map[string]interface{}, error) {
 		return nil, err
 	}
 
+	// Pending: bookings that have client money captured/held and are still
+	// in-flight (not yet completed/settled, not cancelled/expired/failed).
+	// This projects the commission the platform WILL earn once these
+	// bookings complete — distinct from total_commission_earned above,
+	// which only counts already-settled (COMPLETED/REVIEWED) bookings.
+	type pendingRow struct {
+		CleanerID     *uuid.UUID
+		BookingTotal  int64
+		PaymentAmount *int64
+		PaymentStatus string
+	}
+
+	pendingQuery := database.DB.Table("bookings").Select(`
+		bookings.cleaner_id,
+		bookings.total_price as booking_total,
+		payments.amount as payment_amount,
+		payments.status as payment_status
+	`).
+		Joins("LEFT JOIN payments ON payments.booking_id = bookings.id").
+		Where("bookings.status IN ?", pendingRevenueBookingStatuses)
+	if fromTime != nil {
+		pendingQuery = pendingQuery.Where("COALESCE(payments.created_at, bookings.updated_at, bookings.created_at) >= ?", *fromTime)
+	}
+	if toTime != nil {
+		pendingQuery = pendingQuery.Where("COALESCE(payments.created_at, bookings.updated_at, bookings.created_at) <= ?", *toTime)
+	}
+
+	var pendingRows []pendingRow
+	if err := pendingQuery.Scan(&pendingRows).Error; err != nil {
+		return nil, err
+	}
+
+	var totalPendingBookings int64
+	var totalPendingCommission int64
+	for _, row := range pendingRows {
+		amount := resolveRevenueAmount(row.BookingTotal, row.PaymentAmount, row.PaymentStatus)
+		if amount <= 0 {
+			continue
+		}
+		totalPendingBookings++
+		var rate float64
+		if row.CleanerID != nil {
+			rate = GetCommissionRate(row.CleanerID.String(), nil)
+		} else {
+			rate = GetCommissionRate("", nil)
+		}
+		totalPendingCommission += int64(float64(amount) * rate)
+	}
+
 	return map[string]interface{}{
-		"total_revenue_all_time":      totalRevenue,
-		"total_revenue_current_month": currentMonthRevenue,
-		"total_revenue_last_month":    lastMonthRevenue,
-		"total_commission_earned":     totalCommission,
-		"total_paid_to_cleaners":      totalRevenue - totalCommission,
-		"average_booking_value":       averageBookingValue,
-		"revenue_by_service":          serviceStats,
-		"top_earning_cleaners":        topEarners,
-		"currency":                    currency,
+		"total_revenue_all_time":        totalRevenue,
+		"total_revenue_current_month":   currentMonthRevenue,
+		"total_revenue_last_month":      lastMonthRevenue,
+		"total_commission_earned":       totalCommission,
+		"total_paid_to_cleaners":        totalRevenue - totalCommission,
+		"total_pending_bookings":        totalPendingBookings,
+		"total_pending_commission":      totalPendingCommission,
+		"average_booking_value":         averageBookingValue,
+		"revenue_by_service":            serviceStats,
+		"top_earning_cleaners":          topEarners,
+		"currency":                      currency,
+		"date_from":                     dateFrom,
+		"date_to":                       dateTo,
 	}, nil
 }
 

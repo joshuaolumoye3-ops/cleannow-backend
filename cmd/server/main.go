@@ -7,6 +7,7 @@ import (
 	"github.com/cleaners/cleannow-backend/database"
 	"github.com/cleaners/cleannow-backend/middleware"
 	"github.com/cleaners/cleannow-backend/routes"
+	"github.com/cleaners/cleannow-backend/services"
 	"github.com/cleaners/cleannow-backend/websocket"
 	"github.com/gin-gonic/gin"
 )
@@ -28,6 +29,13 @@ func main() {
 	database.SeedSuperAdmin(database.DB)
 	database.SeedDefaultCommissionRule(database.DB)
 	database.SeedPlatformSettings(database.DB)
+
+	// 3b. Start background cron jobs (services/payout_scheduler.go,
+	// services/booking_expiry_sweeper.go). Both are governed entirely by
+	// platform settings and are safe no-ops when their respective settings
+	// disable them (auto_payout_enabled=false, expiry_time_minutes<=0).
+	services.StartPayoutScheduler(0)
+	services.StartBookingExpirySweeper(0)
 
 	// 4. Setup Gin router
 	engine := gin.Default()

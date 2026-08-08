@@ -22,6 +22,10 @@ type PlatformSettingsUpdateRequest struct {
 	AllowRecurring      *bool `json:"allow_recurring"`
 	AllowSameDay        *bool `json:"allow_same_day"`
 	ExpressJobSurcharge *bool `json:"express_job_surcharge"`
+	// ExpressJobSurchargeAmount: currency string, e.g. "15.00". Flat fee
+	// added to a booking's total when the client requests express service
+	// AND ExpressJobSurcharge (above) is enabled.
+	ExpressJobSurchargeAmount *string `json:"express_job_surcharge_amount" binding:"omitempty,numeric"`
 	// Cancellation
 	EarlyCancellationWindowHours *int    `json:"early_cancellation_window_hours"`
 	EarlyCancellationFeeAmount   *string `json:"early_cancellation_fee_amount"`
@@ -77,6 +81,7 @@ func DefaultPlatformSettings() *models.PlatformSettings {
 		AllowRecurring:                true,
 		AllowSameDay:                  true,
 		ExpressJobSurcharge:           true,
+		ExpressJobSurchargeAmount:     "15.00",
 		EarlyCancellationWindowHours:  24,
 		EarlyCancellationFeeAmount:    "0.00",
 		LateCancellationWindowHours:   6,
@@ -177,6 +182,9 @@ func UpdatePlatformSettings(req PlatformSettingsUpdateRequest) (*models.Platform
 	}
 	if req.ExpressJobSurcharge != nil {
 		updates["express_job_surcharge"] = *req.ExpressJobSurcharge
+	}
+	if req.ExpressJobSurchargeAmount != nil {
+		updates["express_job_surcharge_amount"] = *req.ExpressJobSurchargeAmount
 	}
 	// Cancellation settings
 	if req.EarlyCancellationWindowHours != nil {

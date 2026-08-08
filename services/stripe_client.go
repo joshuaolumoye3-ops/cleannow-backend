@@ -301,6 +301,188 @@ func CreateStripeRefund(paymentIntentID string, amount int64, currency string, m
 	return id, nil
 }
 
+// ---------------------------------------------------------------------
+// Stripe Connect — cleaner payouts
+//
+// Cleaners are onboarded as Stripe Connect Express accounts. Express is
+// used (rather than us collecting bank account numbers ourselves) because:
+//  1. Stripe hosts the KYC/identity-verification flow (Account Links), so
+//     sensitive identity documents and raw bank account numbers never touch
+//     this backend at all — the same PCI/compliance reasoning already
+//     documented on models.Payment applies here to KYC data.
+//  2. Stripe handles country-specific payout rail requirements (SEPA,
+//     ACH, etc.) for us.
+//
+// Money flow: platform balance -> Transfer -> connected account balance ->
+// Stripe's own scheduled Payout from the connected account to the
+// cleaner's bank (Stripe manages that last leg once they're onboarded).
+// ---------------------------------------------------------------------
+
+// CreateStripeConnectedAccount creates a new Express connected account for
+// a cleaner. Returns the Stripe account id (acct_...) to store on the
+// cleaner's BankDetail/profile row.
+func CreateStripeConnectedAccount(email, country string) (string, error) {
+	if country == "" {
+		country = "DE"
+	}
+	form := url.Values{}
+	form.Set("type", "express")
+	form.Set("country", strings.ToUpper(country))
+	form.Set("email", email)
+	form.Set("capabilities[transfers][requested]", "true")
+
+	result, err := stripeDo(http.MethodPost, "/accounts", form)
+	if err != nil {
+		return "", err
+	}
+	id, _ := result["id"].(string)
+	if id == "" {
+		return "", errors.New("stripe did not return a connected account id")
+	}
+	return id, nil
+}
+
+// CreateStripeAccountOnboardingLink returns a one-time-use hosted URL that
+// walks the cleaner through KYC + bank account entry directly on Stripe.
+// refreshURL is where Stripe sends them if the link expires (they resume
+// by requesting a new one); returnURL is where Stripe sends them after
+// they finish (successfully or not — check account status server-side via
+// the account.updated webhook / GetStripeConnectedAccountStatus, never
+// trust the redirect alone).
+func CreateStripeAccountOnboardingLink(accountID, refreshURL, returnURL string) (string, error) {
+	if accountID == "" {
+		return "", errors.New("stripe account id is required")
+	}
+	form := url.Values{}
+	form.Set("account", accountID)
+	form.Set("refresh_url", refreshURL)
+	form.Set("return_url", returnURL)
+	form.Set("type", "account_onboarding")
+
+	result, err := stripeDo(http.MethodPost, "/account_links", form)
+	if err != nil {
+		return "", err
+	}
+	u, _ := result["url"].(string)
+	if u == "" {
+		return "", errors.New("stripe did not return an onboarding url")
+	}
+	return u, nil
+}
+
+// GetStripeConnectedAccountStatus reports whether a connected account has
+// finished onboarding and can actually receive transfers/payouts. Always
+// re-check this server-side before releasing money — never assume
+// "onboarding completed" just because the client says the redirect
+// happened.
+func GetStripeConnectedAccountStatus(accountID string) (payoutsEnabled bool, detailsSubmitted bool, err error) {
+	if accountID == "" {
+		return false, false, errors.New("stripe account id is required")
+	}
+	result, err := stripeDo(http.MethodGet, "/accounts/"+accountID, nil)
+	if err != nil {
+		return false, false, err
+	}
+	payoutsEnabled, _ = result["payouts_enabled"].(bool)
+	detailsSubmitted, _ = result["details_submitted"].(bool)
+	return payoutsEnabled, detailsSubmitted, nil
+}
+
+// CreateStripeTransfer moves funds from the platform's own Stripe balance
+// into a cleaner's connected account. This is the actual "pay the cleaner"
+// step. idempotencyKey should be a stable value derived from the payout's
+// own ID so retried requests (network blip, our own retry logic) can never
+// create two transfers for the same payout — Stripe deduplicates any
+// request replayed with the same Idempotency-Key within 24h.
+func CreateStripeTransfer(destinationAccountID string, amount int64, currency, idempotencyKey string, metadata map[string]string) (string, error) {
+	if destinationAccountID == "" {
+		return "", errors.New("destination stripe account id is required")
+	}
+	if amount <= 0 {
+		return "", errors.New("transfer amount must be greater than zero")
+	}
+
+	curr := strings.ToLower(currency)
+	if curr == "" {
+		curr = "usd"
+	}
+
+	form := url.Values{}
+	form.Set("amount", strconv.FormatInt(toStripeSmallestUnit(amount, curr), 10))
+	form.Set("currency", curr)
+	form.Set("destination", destinationAccountID)
+	for k, v := range metadata {
+		form.Set("metadata["+k+"]", v)
+	}
+
+	result, err := stripeDoWithIdempotency(http.MethodPost, "/transfers", form, idempotencyKey)
+	if err != nil {
+		return "", err
+	}
+	id, _ := result["id"].(string)
+	if id == "" {
+		return "", errors.New("stripe did not return a transfer id")
+	}
+	return id, nil
+}
+
+// stripeDoWithIdempotency is stripeDo plus Stripe's Idempotency-Key header,
+// used for any call that moves real money (transfers) so a retried request
+// can never double-charge/double-pay.
+func stripeDoWithIdempotency(method, path string, form url.Values, idempotencyKey string) (map[string]interface{}, error) {
+	secret := config.App.StripeSecretKey
+	if secret == "" {
+		return nil, errors.New("stripe is not configured (missing STRIPE_SECRET_KEY)")
+	}
+
+	fullURL := stripeAPIBase + path
+	var bodyReader io.Reader
+	if form != nil {
+		bodyReader = strings.NewReader(form.Encode())
+	}
+
+	req, err := http.NewRequest(method, fullURL, bodyReader)
+	if err != nil {
+		return nil, err
+	}
+	req.SetBasicAuth(secret, "")
+	req.Header.Set("Stripe-Version", stripeAPIVersion)
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if idempotencyKey != "" {
+		req.Header.Set("Idempotency-Key", idempotencyKey)
+	}
+
+	resp, err := stripeHTTPClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("stripe request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("reading stripe response: %w", err)
+	}
+
+	var result map[string]interface{}
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &result); err != nil {
+			return nil, fmt.Errorf("decoding stripe response: %w", err)
+		}
+	}
+
+	if resp.StatusCode >= 400 {
+		msg := "stripe request failed"
+		if errObj, ok := result["error"].(map[string]interface{}); ok {
+			if m, ok := errObj["message"].(string); ok && m != "" {
+				msg = m
+			}
+		}
+		return nil, fmt.Errorf("stripe error (%d): %s", resp.StatusCode, msg)
+	}
+
+	return result, nil
+}
+
 // VerifyStripeWebhookSignature implements Stripe's documented webhook
 // signature scheme: the `Stripe-Signature` header contains a timestamp and
 // an HMAC-SHA256 signature of "{timestamp}.{raw body}" keyed with the

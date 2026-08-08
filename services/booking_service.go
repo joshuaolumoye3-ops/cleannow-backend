@@ -98,6 +98,55 @@ func normalizeBookingExtras(extras []dto.BookingExtraRequest) []dto.BookingExtra
 	return normalized
 }
 
+// validateBookingSchedule enforces the scheduling rules configured in
+// platform settings:
+//   - allow_same_day: if the requested date is today and this is false,
+//     the booking is rejected outright.
+//   - min_lead_time_hours: the scheduled date+time must be at least this
+//     many hours from now — applies whether or not it's a same-day
+//     booking, so a same-day slot 10 minutes from now is still rejected
+//     unless min_lead_time_hours is small enough to allow it.
+//   - max_advance_days: the scheduled date cannot be further out than this
+//     many days from today.
+func validateBookingSchedule(scheduledDate time.Time, scheduledTime string, settings *models.PlatformSettings) error {
+	timeOfDay, err := time.Parse("15:04", strings.TrimSpace(scheduledTime))
+	if err != nil {
+		return errors.New("scheduled_time must be in HH:MM format")
+	}
+
+	now := time.Now()
+	scheduledAt := time.Date(
+		scheduledDate.Year(), scheduledDate.Month(), scheduledDate.Day(),
+		timeOfDay.Hour(), timeOfDay.Minute(), 0, 0, now.Location(),
+	)
+
+	if scheduledAt.Before(now) {
+		return errors.New("scheduled_date/scheduled_time cannot be in the past")
+	}
+
+	isSameDay := scheduledDate.Year() == now.Year() && scheduledDate.YearDay() == now.YearDay()
+	if isSameDay && !settings.AllowSameDay {
+		return errors.New("same-day bookings are not currently available; please choose a later date")
+	}
+
+	if settings.MinLeadTimeHours > 0 {
+		minAllowed := now.Add(time.Duration(settings.MinLeadTimeHours) * time.Hour)
+		if scheduledAt.Before(minAllowed) {
+			return fmt.Errorf("bookings must be scheduled at least %d hour(s) in advance", settings.MinLeadTimeHours)
+		}
+	}
+
+	if settings.MaxAdvanceDays > 0 {
+		maxAllowedDate := now.AddDate(0, 0, settings.MaxAdvanceDays)
+		maxAllowedDate = time.Date(maxAllowedDate.Year(), maxAllowedDate.Month(), maxAllowedDate.Day(), 23, 59, 59, 0, now.Location())
+		if scheduledAt.After(maxAllowedDate) {
+			return fmt.Errorf("bookings cannot be scheduled more than %d day(s) in advance", settings.MaxAdvanceDays)
+		}
+	}
+
+	return nil
+}
+
 func CreateBooking(clientID uuid.UUID, req dto.CreateBookingRequest) (*dto.CreateBookingResponse, error) {
 	req.Frequency = normalizeBookingFrequency(req.Frequency)
 	req.Extras = normalizeBookingExtras(req.Extras)
@@ -127,6 +176,25 @@ func CreateBooking(clientID uuid.UUID, req dto.CreateBookingRequest) (*dto.Creat
 
 	if strings.TrimSpace(req.ScheduledTime) == "" {
 		return nil, errors.New("scheduled_time is required")
+	}
+
+	settings, err := GetPlatformSettings()
+	if err != nil {
+		return nil, fmt.Errorf("loading platform settings: %w", err)
+	}
+	if err := validateBookingSchedule(scheduledDate, req.ScheduledTime, settings); err != nil {
+		return nil, err
+	}
+	if req.Frequency != "one_time" && !settings.AllowRecurring {
+		return nil, errors.New("recurring bookings are not currently available")
+	}
+
+	var expressSurcharge int64
+	if req.IsExpress {
+		if !settings.ExpressJobSurcharge {
+			return nil, errors.New("express service is not currently available")
+		}
+		expressSurcharge = parseSettingsAmount(settings.ExpressJobSurchargeAmount)
 	}
 
 	_, extrasTotal, bookingExtras, err := buildBookingExtras(serviceID, req.Extras)
@@ -187,18 +255,20 @@ func CreateBooking(clientID uuid.UUID, req dto.CreateBookingRequest) (*dto.Creat
 	}
 
 	booking := &models.Booking{
-		ClientID:      clientID,
-		ServiceID:     serviceID,
-		AddressID:     addressID,
-		Status:        string(dto.BookingStatusDraft),
-		ScheduledDate: scheduledDate,
-		ScheduledTime: req.ScheduledTime,
-		Frequency:     req.Frequency,
-		Notes:         req.Notes,
-		BasePrice:     service.BasePrice,
-		ExtrasTotal:   extrasTotal,
-		PromoDiscount: 0,
-		TotalPrice:    service.BasePrice + extrasTotal,
+		ClientID:         clientID,
+		ServiceID:        serviceID,
+		AddressID:        addressID,
+		Status:           string(dto.BookingStatusDraft),
+		ScheduledDate:    scheduledDate,
+		ScheduledTime:    req.ScheduledTime,
+		Frequency:        req.Frequency,
+		Notes:            req.Notes,
+		BasePrice:        service.BasePrice,
+		ExtrasTotal:      extrasTotal,
+		PromoDiscount:    0,
+		ExpressSurcharge: expressSurcharge,
+		IsExpress:        req.IsExpress,
+		TotalPrice:       service.BasePrice + extrasTotal + expressSurcharge,
 	}
 
 	if err := database.DB.Transaction(func(tx *gorm.DB) error {

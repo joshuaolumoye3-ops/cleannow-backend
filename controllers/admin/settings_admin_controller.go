@@ -23,6 +23,8 @@ type adminPlatformSettingsUpdateRequest struct {
 	AllowRecurring      *bool `json:"allow_recurring"`
 	AllowSameDay        *bool `json:"allow_same_day"`
 	ExpressJobSurcharge *bool `json:"express_job_surcharge"`
+	// ExpressJobSurchargeAmount: currency string, e.g. "15.00".
+	ExpressJobSurchargeAmount *string `json:"express_job_surcharge_amount" binding:"omitempty,numeric"`
 	// Cancellation
 	EarlyCancellationWindowHours *int    `json:"early_cancellation_window_hours"`
 	EarlyCancellationFeeAmount   *string `json:"early_cancellation_fee_amount"`
@@ -86,6 +88,7 @@ func UpdateAdminPlatformSettings(c *gin.Context) {
 		AllowRecurring:      req.AllowRecurring,
 		AllowSameDay:        req.AllowSameDay,
 		ExpressJobSurcharge: req.ExpressJobSurcharge,
+		ExpressJobSurchargeAmount: req.ExpressJobSurchargeAmount,
 		// Cancellation
 		EarlyCancellationWindowHours: req.EarlyCancellationWindowHours,
 		EarlyCancellationFeeAmount:   req.EarlyCancellationFeeAmount,

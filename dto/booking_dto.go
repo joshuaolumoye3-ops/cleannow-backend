@@ -10,6 +10,10 @@ type CreateBookingRequest struct {
 	Frequency     string                `json:"frequency"`
 	Notes         *string               `json:"notes"`
 	Rooms         int                   `json:"rooms" binding:"omitempty,min=1"`
+	// IsExpress requests same/rush-turnaround service. When true and the
+	// platform's express_job_surcharge setting is enabled, the admin-
+	// configured express_job_surcharge_amount is added to the total price.
+	IsExpress bool `json:"is_express"`
 }
 
 type BookingExtraRequest struct {

@@ -14,20 +14,28 @@ type Booking struct {
 	ClientID          uuid.UUID      `gorm:"type:char(36);not null;index:idx_client_status" json:"client_id"`
 	ServiceID         uuid.UUID      `gorm:"type:char(36);not null" json:"service_id"`
 	AddressID         uuid.UUID      `gorm:"type:char(36);not null" json:"address_id"`
-	CleanerID         *uuid.UUID     `gorm:"type:char(36)" json:"cleaner_id,omitempty"`
+	CleanerID         *uuid.UUID     `gorm:"type:char(36);index" json:"cleaner_id,omitempty"`
 	ArrivedAt         *time.Time     `json:"arrived_at,omitempty"`
-	Status            string         `gorm:"type:varchar(50);not null;index:idx_client_status" json:"status"`
-	ScheduledDate     time.Time      `gorm:"type:date;not null" json:"scheduled_date"`
+	Status            string         `gorm:"type:varchar(50);not null;index:idx_client_status;index:idx_status_created_at,priority:1" json:"status"`
+	ScheduledDate     time.Time      `gorm:"type:date;not null;index" json:"scheduled_date"`
 	ScheduledTime     string         `gorm:"type:varchar(20);not null" json:"scheduled_time"`
 	Frequency         string         `gorm:"type:varchar(20);not null" json:"frequency"`
 	Notes             *string        `gorm:"type:text" json:"notes,omitempty"`
 	BasePrice         int64          `gorm:"not null" json:"base_price"`
 	ExtrasTotal       int64          `gorm:"not null" json:"extras_total"`
 	PromoDiscount     int64          `gorm:"default:0" json:"promo_discount"`
+	// ExpressSurcharge is the flat fee added when the client requested
+	// express service and express_job_surcharge is enabled in platform
+	// settings at the time of booking. Snapshotted here (not recomputed
+	// from current settings later) so historical bookings keep the price
+	// the client actually agreed to and paid, even if the admin later
+	// changes the surcharge amount.
+	ExpressSurcharge  int64          `gorm:"default:0" json:"express_surcharge"`
+	IsExpress         bool           `gorm:"default:false" json:"is_express"`
 	TotalPrice        int64          `gorm:"not null" json:"total_price"`
 	PaymentID         *uuid.UUID     `gorm:"type:char(36)" json:"payment_id,omitempty"`
 	RecurringSeriesID *uuid.UUID     `gorm:"type:char(36);index" json:"recurring_series_id,omitempty"`
-	CreatedAt         time.Time      `json:"created_at"`
+	CreatedAt         time.Time      `gorm:"index:idx_status_created_at,priority:2" json:"created_at"`
 	UpdatedAt         time.Time      `json:"updated_at"`
 	DeletedAt         gorm.DeletedAt `gorm:"index" json:"-"`
 
