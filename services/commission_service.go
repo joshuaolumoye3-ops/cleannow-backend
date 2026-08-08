@@ -2,8 +2,6 @@ package services
 
 import (
 	"errors"
-	"strconv"
-	"strings"
 
 	"github.com/cleaners/cleannow-backend/database"
 	"github.com/cleaners/cleannow-backend/models"
@@ -72,28 +70,18 @@ func GetCleanerTier(cleanerID string, db *gorm.DB) (CleanerTier, error) {
 	return TierStandard, nil
 }
 
-func parsePlatformPercent(value string) (float64, bool) {
-	normalized := strings.TrimSpace(value)
-	if normalized == "" {
-		return 0, false
-	}
-	parsed, err := strconv.ParseFloat(normalized, 64)
-	if err != nil {
-		return 0, false
-	}
-	if parsed < 0 || parsed > 100 {
-		return 0, false
-	}
-	return parsed, true
-}
-
+// resolveCommissionRateFromSettings resolves the platform commission rate for a
+// cleaner tier from the admin-configurable tier commission rates.
+//
+// NOTE: this must NOT read settings.FeeSplitPlatformPercent — that field belongs
+// to the cancellation-fee split settings (see the "Cancellation settings" block
+// on PlatformSettings) and is unrelated to booking commission. It was previously
+// checked first here, which meant the tier commission rates set via
+// PUT /api/v1/admin/commission were silently ignored in favor of a stale
+// cancellation-fee field, causing the platform percentage to appear "stuck".
 func resolveCommissionRateFromSettings(settings *models.PlatformSettings, tier CleanerTier) (float64, bool) {
 	if settings == nil {
 		return 0, false
-	}
-
-	if percent, ok := parsePlatformPercent(settings.FeeSplitPlatformPercent); ok {
-		return percent / 100, true
 	}
 
 	switch tier {
@@ -217,10 +205,21 @@ func ListPlatformCommissionRules() (map[string]interface{}, error) {
 		return nil, err
 	}
 
-	currentDefault := &models.CommissionRule{
-		Rate:     settings.StandardCommissionRate,
-		TierName: func() *string { name := "standard"; return &name }(),
-		IsActive: true,
+	// Reflect exactly what GetCommissionRate would actually serve as the platform
+	// default: an active global override rule (cleaner_id IS NULL) if one exists,
+	// otherwise the standard tier commission rate from platform settings. Keeping
+	// this in sync with GetCommissionRate avoids the admin UI showing a stale
+	// percentage after an update.
+	currentDefault, err := GetActiveCommissionRule(nil, database.DB)
+	if err != nil {
+		return nil, err
+	}
+	if currentDefault == nil {
+		currentDefault = &models.CommissionRule{
+			Rate:     settings.StandardCommissionRate,
+			TierName: func() *string { name := "standard"; return &name }(),
+			IsActive: true,
+		}
 	}
 
 	return map[string]interface{}{

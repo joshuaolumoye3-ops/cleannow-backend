@@ -3,6 +3,7 @@ package services
 import (
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -209,16 +210,30 @@ func GetAdminBookingDetail(bookingID string) (map[string]interface{}, error) {
 		review = &reviewRecord
 	}
 
+	// Determine commission rate dynamically using cleaner commission rules / platform settings.
+	// Nil-guard booking.CleanerID since it's not assigned until a cleaner accepts the job.
+	var rate float64
+	if booking.CleanerID != nil {
+		rate = GetCommissionRate(booking.CleanerID.String(), nil)
+	} else {
+		rate = GetCommissionRate("", nil)
+	}
+	platformAmount := int64(float64(booking.TotalPrice) * rate)
+	cleanerNetAmount := booking.TotalPrice - platformAmount
+
 	return map[string]interface{}{
-		"booking":     booking,
-		"service":     service,
-		"address":     address,
-		"client":      client,
-		"cleaner":     cleaner,
-		"payment":     payment,
-		"refunds":     refunds,
-		"review":      review,
-		"status_logs": booking.StatusLogs,
+		"booking":              booking,
+		"service":              service,
+		"address":              address,
+		"client":               client,
+		"cleaner":              cleaner,
+		"payment":              payment,
+		"refunds":              refunds,
+		"review":               review,
+		"status_logs":          booking.StatusLogs,
+		"platform_percentage":  int(math.Round(rate * 100)),
+		"platform_amount":      platformAmount,
+		"cleaner_net_amount":   cleanerNetAmount,
 	}, nil
 }
 

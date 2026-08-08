@@ -31,6 +31,7 @@ func GetCommissionRate(cleanerID string, db *gorm.DB) float64 {
 		db = database.DB
 	}
 
+	// 1. A per-cleaner override rule takes precedence, if one is active for this cleaner.
 	if cleanerID != "" {
 		if uid, err := uuid.Parse(cleanerID); err == nil {
 			rule, err := GetActiveCommissionRule(&cleanerID, db)
@@ -40,7 +41,15 @@ func GetCommissionRate(cleanerID string, db *gorm.DB) float64 {
 		}
 	}
 
-	// Use platform settings as the authoritative source for default commission behavior.
+	// 2. Fall back to the platform-wide default commission rule (cleaner_id IS NULL).
+	// This is the rule created/updated by PUT /api/v1/admin/commission when no specific
+	// cleaner is targeted. Previously this lookup was missing entirely, so admin updates
+	// to the platform-wide rate never actually took effect anywhere.
+	if rule, err := GetActiveCommissionRule(nil, db); err == nil && rule != nil && rule.CleanerID == nil {
+		return rule.Rate
+	}
+
+	// 3. Use platform settings tier rates as the final fallback (e.g. standard_commission_rate).
 	tier, err := GetCleanerTier(cleanerID, db)
 	if err != nil {
 		return 0.20
