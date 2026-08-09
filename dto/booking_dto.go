@@ -216,3 +216,41 @@ type BookingJobProgressResponse struct {
 	Checklist []JobProgressTask  `json:"checklist"`
 	Photos    []JobProgressPhoto `json:"photos"`
 }
+
+// BookingConfigResponse is the client-facing subset of platform settings the
+// booking-creation screen needs to build its own scheduling/pricing rules
+// (which date range is selectable, whether recurring is offered at all,
+// whether to show/charge the express surcharge) without hardcoding any of
+// it — every value here is admin-configurable and can change at any time.
+type BookingConfigResponse struct {
+	MaxAdvanceDays            int    `json:"max_advance_days"`
+	MinLeadTimeHours          int    `json:"min_lead_time_hours"`
+	AllowRecurring            bool   `json:"allow_recurring"`
+	AllowSameDay              bool   `json:"allow_same_day"`
+	ExpressJobSurcharge       bool   `json:"express_job_surcharge"`
+	ExpressJobSurchargeAmount int64  `json:"express_job_surcharge_amount"`
+	EarlyCancellationWindowH  int    `json:"early_cancellation_window_hours"`
+	EarlyCancellationFee      int64  `json:"early_cancellation_fee_amount"`
+	FreeCancellationWindowH   int    `json:"free_cancellation_window_hours"`
+	WaiveFirstCancellation    bool   `json:"waive_first_cancellation"`
+	Currency                  string `json:"currency"`
+}
+
+// CancellationPreviewResponse tells the client exactly what will happen if
+// they cancel THIS booking right now — computed server-side so the fee
+// shown in the confirmation popup can never drift from what actually gets
+// charged when they confirm.
+type CancellationPreviewResponse struct {
+	WaiveFirstCancellation    bool  `json:"waive_first_cancellation"`
+	IsFirstCancellation       bool  `json:"is_first_cancellation"`
+	EarlyCancellationWindowH  int   `json:"early_cancellation_window_hours"`
+	EarlyCancellationFee      int64 `json:"early_cancellation_fee_amount"`
+	// FeeApplies / EstimatedFee reflect the actual outcome of cancelling
+	// this specific booking right now, factoring in first-cancellation
+	// waiver and how close the scheduled time is — use these two to decide
+	// what to show/charge; the four fields above are provided for
+	// building custom copy if needed.
+	FeeApplies   bool  `json:"fee_applies"`
+	EstimatedFee int64 `json:"estimated_fee"`
+	Currency     string `json:"currency"`
+}

@@ -487,6 +487,35 @@ func incrementClientTotalSpent(tx *gorm.DB, clientID uuid.UUID, amount int64) er
 	return tx.Model(&profile).UpdateColumn("total_spent", gorm.Expr("total_spent + ?", amount)).Error
 }
 
+// decrementClientTotalSpent reverses a prior incrementClientTotalSpent when
+// a paid booking is cancelled — a cancellation should never count toward
+// how much a client has "spent". amount is the ORIGINAL captured payment
+// amount (not the refund amount, which may be smaller after a
+// cancellation fee) — the client's total_spent should reflect real
+// completed/in-flight spend, not include any part of a cancelled booking,
+// fee or no fee. Clamped at 0 so this can never go negative even if called
+// more than once for the same booking (e.g. a retried cancellation).
+func decrementClientTotalSpent(tx *gorm.DB, clientID uuid.UUID, amount int64) error {
+	if amount <= 0 {
+		return nil
+	}
+
+	var profile models.ClientProfile
+	if err := tx.Where("user_id = ?", clientID).First(&profile).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			// Nothing to reverse.
+			return nil
+		}
+		return fmt.Errorf("fetching client profile for spend update: %w", err)
+	}
+
+	newTotal := profile.TotalSpent - amount
+	if newTotal < 0 {
+		newTotal = 0
+	}
+	return tx.Model(&profile).UpdateColumn("total_spent", newTotal).Error
+}
+
 func InvokeMatchingEngineAsync(bookingID uuid.UUID) {
 	// Delegate to the real matching engine implementation in matching_service.go
 	// Call TriggerMatchingEngineByID in a goroutine to avoid blocking the transaction.
@@ -979,6 +1008,15 @@ func ensureCancelledBookingRefundAndPayout(tx *gorm.DB, booking *models.Booking,
 		if err := tx.Create(refund).Error; err != nil {
 			return nil, err
 		}
+
+		// Same reasoning as the client-initiated cancel path: a cancelled
+		// booking should never count toward the client's lifetime spend.
+		// Reverse the full original captured amount (booking.TotalPrice),
+		// not just the refund amount, since that full amount is what was
+		// added when payment was captured.
+		if err := decrementClientTotalSpent(tx, booking.ClientID, booking.TotalPrice); err != nil {
+			return nil, err
+		}
 	}
 
 	if booking.CleanerID == nil {
@@ -1189,6 +1227,15 @@ func CancelBooking(clientID, bookingID uuid.UUID, reason string) (*models.Refund
 			return errors.New("no payment found to refund")
 		}
 		if err := tx.Create(refund).Error; err != nil {
+			return err
+		}
+
+		// A cancelled booking should never count toward the client's
+		// lifetime spend, fee or no fee — reverse the full amount that was
+		// added when the payment was originally captured (CancelBooking is
+		// only reachable from post-payment statuses, so this amount was
+		// always actually added).
+		if err := decrementClientTotalSpent(tx, booking.ClientID, booking.TotalPrice); err != nil {
 			return err
 		}
 		return nil

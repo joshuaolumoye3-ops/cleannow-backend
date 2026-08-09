@@ -12,6 +12,7 @@ func RegisterBookingRoutes(rg *gin.RouterGroup) {
 	bookingRoutes.Use(middleware.AuthMiddleware(), middleware.RequireRole(models.RoleClient))
 	{
 		bookingRoutes.POST("", controllers.CreateBooking)
+		bookingRoutes.GET("config", controllers.GetBookingConfig)
 		bookingRoutes.POST(":id/calculate-price", controllers.CalculateBookingPrice)
 		bookingRoutes.POST(":id/apply-promo", controllers.ApplyPromo)
 		bookingRoutes.POST(":id/pay", controllers.PayBooking)
@@ -22,6 +23,7 @@ func RegisterBookingRoutes(rg *gin.RouterGroup) {
 		bookingRoutes.PUT(":id/modify", controllers.ModifyBooking)
 		bookingRoutes.POST(":id/refund-account-details", controllers.SubmitRefundAccountDetails)
 		bookingRoutes.DELETE(":id/cancel", controllers.CancelBooking)
+		bookingRoutes.GET(":id/cancellation-preview", controllers.GetCancellationPreview)
 		bookingRoutes.POST(":id/review", controllers.ReviewBooking)
 		bookingRoutes.GET(":id/job-progress", controllers.GetBookingJobProgress)
 		bookingRoutes.POST(":id/dispute-task", controllers.DisputeBookingTask)

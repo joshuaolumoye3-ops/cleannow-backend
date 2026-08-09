@@ -16,6 +16,39 @@ type submitRefundAccountDetailsRequest struct {
 	AccountDetails string `json:"account_details" binding:"required,min=1"`
 }
 
+// GetBookingConfig returns the scheduling/pricing rules the booking-creation
+// screen needs — no booking ID involved, this is the same for every client.
+func GetBookingConfig(c *gin.Context) {
+	config, err := services.GetBookingConfig()
+	if err != nil {
+		utils.InternalError(c, err.Error())
+		return
+	}
+	utils.Success(c, http.StatusOK, "booking config fetched", config)
+}
+
+// GetCancellationPreview tells the client exactly what cancelling THIS
+// booking right now would cost, before they confirm.
+func GetCancellationPreview(c *gin.Context) {
+	bookingID, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		utils.BadRequest(c, "invalid booking id", map[string]string{"id": "must be a valid UUID"})
+		return
+	}
+	clientID, err := getUserIDFromContext(c)
+	if err != nil {
+		utils.Unauthorized(c, "unauthenticated")
+		return
+	}
+
+	preview, err := services.GetCancellationPreview(clientID, bookingID)
+	if err != nil {
+		utils.BadRequest(c, err.Error(), nil)
+		return
+	}
+	utils.Success(c, http.StatusOK, "cancellation preview fetched", preview)
+}
+
 func GetBookingJobProgress(c *gin.Context) {
 	bookingIDParam := c.Param("id")
 	bookingID, err := uuid.Parse(bookingIDParam)
