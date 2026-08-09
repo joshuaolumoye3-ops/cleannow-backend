@@ -223,6 +223,7 @@ type BookingJobProgressResponse struct {
 // whether to show/charge the express surcharge) without hardcoding any of
 // it — every value here is admin-configurable and can change at any time.
 type BookingConfigResponse struct {
+	ExpiryTimeMinutes         int    `json:"expiry_time_minutes"`
 	MaxAdvanceDays            int    `json:"max_advance_days"`
 	MinLeadTimeHours          int    `json:"min_lead_time_hours"`
 	AllowRecurring            bool   `json:"allow_recurring"`

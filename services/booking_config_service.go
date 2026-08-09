@@ -21,6 +21,7 @@ func GetBookingConfig() (*dto.BookingConfigResponse, error) {
 	}
 
 	return &dto.BookingConfigResponse{
+		ExpiryTimeMinutes:         settings.ExpiryTimeMinutes,
 		MaxAdvanceDays:            settings.MaxAdvanceDays,
 		MinLeadTimeHours:          settings.MinLeadTimeHours,
 		AllowRecurring:            settings.AllowRecurring,
