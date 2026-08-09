@@ -19,7 +19,7 @@ func RegisterCleanerWalletRoutes(rg *gin.RouterGroup) {
 		group.POST("/payouts/request", controllers.RequestPayout)
 		group.GET("/payouts", controllers.GetCleanerPayouts)
 		group.GET("/payouts/:id", controllers.GetCleanerPayoutDetail)
-		group.POST("/payouts/stripe/onboard", controllers.StartCleanerStripeOnboarding)
-		group.GET("/payouts/stripe/status", controllers.GetCleanerStripeStatus)
+		group.PUT("/payouts/account", controllers.UpsertCleanerBankAccount)
+		group.GET("/payouts/account/status", controllers.GetCleanerPayoutAccountStatus)
 	}
 }

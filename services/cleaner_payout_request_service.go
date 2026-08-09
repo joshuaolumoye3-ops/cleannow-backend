@@ -66,6 +66,36 @@ func GetCleanerAvailableForWithdrawal(cleanerID uuid.UUID) (int64, error) {
 
 // GetPayoutWithdrawalInfo returns everything the "request a withdrawal"
 // screen needs in one call.
+// buildPayoutTimingMessage returns a short, plain-English explanation of
+// when a withdrawal requested right now will actually reach the cleaner,
+// based on the same schedule rules the payout scheduler cron enforces
+// (isPayoutScheduleWindowOpen) — kept in one place so the message can never
+// drift out of sync with the actual behavior.
+func buildPayoutTimingMessage(settings *models.PlatformSettings, now time.Time) string {
+	if !settings.AutoPayoutEnabled {
+		return "Withdrawals are reviewed by our team before they're sent. You'll be notified once yours is on its way."
+	}
+
+	if isPayoutScheduleWindowOpen(settings.PayoutSchedule, now) {
+		if settings.PayoutDelayHours <= 0 {
+			return "You'll be paid right away."
+		}
+		return fmt.Sprintf("You'll usually be credited within %d hours.", settings.PayoutDelayHours)
+	}
+
+	// Weekly mode, and today isn't Friday/Saturday — tell them the next
+	// eligible day rather than a vague "please wait".
+	daysUntilFriday := (int(time.Friday) - int(now.Weekday()) + 7) % 7
+	if daysUntilFriday == 0 {
+		daysUntilFriday = 7
+	}
+	nextFriday := now.AddDate(0, 0, daysUntilFriday)
+	return fmt.Sprintf(
+		"Your withdrawal will be pending until our next payout day. You'll be credited on %s or Saturday.",
+		nextFriday.Format("Monday, Jan 2"),
+	)
+}
+
 func GetPayoutWithdrawalInfo(cleanerID uuid.UUID) (*dto.PayoutWithdrawalInfoResponse, error) {
 	settings, err := GetPlatformSettings()
 	if err != nil {
@@ -90,10 +120,13 @@ func GetPayoutWithdrawalInfo(cleanerID uuid.UUID) (*dto.PayoutWithdrawalInfoResp
 	}
 
 	resp := &dto.PayoutWithdrawalInfoResponse{
-		AvailableBalance:  available,
-		MinimumWithdrawal: minAmount,
-		Currency:          settings.Currency,
-		HasPendingRequest: pendingCount > 0,
+		AvailableBalance:    available,
+		MinimumWithdrawal:   minAmount,
+		Currency:            settings.Currency,
+		HasPendingRequest:   pendingCount > 0,
+		PayoutSchedule:      settings.PayoutSchedule,
+		AutoPayoutEnabled:   settings.AutoPayoutEnabled,
+		PayoutTimingMessage: buildPayoutTimingMessage(settings, time.Now()),
 	}
 
 	if pendingCount > 0 {

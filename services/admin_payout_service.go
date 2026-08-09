@@ -19,17 +19,19 @@ import (
 // Here we finalize or pause the batch itself.
 
 type payoutListRow struct {
-	ID          uuid.UUID
-	CleanerID   uuid.UUID
-	CleanerName string
-	Amount      int64
-	NetAmount   int64
-	Status      string
-	Source      string
-	BookingIDs  string
-	PeriodStart time.Time
-	PeriodEnd   time.Time
-	PaidAt      *time.Time
+	ID               uuid.UUID
+	CleanerID        uuid.UUID
+	CleanerName      string
+	Amount           int64
+	NetAmount        int64
+	Status           string
+	Source           string
+	Provider         string
+	StripeTransferID *string
+	BookingIDs       string
+	PeriodStart      time.Time
+	PeriodEnd        time.Time
+	PaidAt           *time.Time
 	CreatedAt   time.Time
 }
 
@@ -57,7 +59,7 @@ func ListAdminPayouts(status, cleanerID, dateFrom, dateTo string, page, limit in
 	}
 
 	query := database.DB.Table("payouts").Select(
-		"payouts.id, payouts.cleaner_id, users.full_name as cleaner_name, payouts.amount, payouts.net_amount, payouts.status, payouts.source, payouts.booking_ids, payouts.period_start, payouts.period_end, payouts.paid_at, payouts.created_at",
+		"payouts.id, payouts.cleaner_id, users.full_name as cleaner_name, payouts.amount, payouts.net_amount, payouts.status, payouts.source, payouts.provider, payouts.stripe_transfer_id, payouts.booking_ids, payouts.period_start, payouts.period_end, payouts.paid_at, payouts.created_at",
 	).Joins("JOIN users ON users.id = payouts.cleaner_id")
 
 	if status != "" {
@@ -103,17 +105,19 @@ func ListAdminPayouts(status, cleanerID, dateFrom, dateTo string, page, limit in
 			return nil, nil, err
 		}
 		items = append(items, map[string]interface{}{
-			"id":            row.ID,
-			"cleaner_name":  row.CleanerName,
-			"amount":        row.Amount,
-			"net_amount":    row.NetAmount,
-			"status":        row.Status,
-			"source":        row.Source,
-			"booking_count": len(bookingIDs),
-			"period_start":  row.PeriodStart,
-			"period_end":    row.PeriodEnd,
-			"paid_at":       row.PaidAt,
-			"created_at":    row.CreatedAt,
+			"id":                  row.ID,
+			"cleaner_name":        row.CleanerName,
+			"amount":              row.Amount,
+			"net_amount":          row.NetAmount,
+			"status":              row.Status,
+			"source":              row.Source,
+			"provider":            row.Provider,
+			"stripe_transfer_id":  row.StripeTransferID,
+			"booking_count":       len(bookingIDs),
+			"period_start":        row.PeriodStart,
+			"period_end":          row.PeriodEnd,
+			"paid_at":             row.PaidAt,
+			"created_at":          row.CreatedAt,
 		})
 	}
 
@@ -208,6 +212,8 @@ func GetAdminPayoutDetail(payoutID string) (map[string]interface{}, error) {
 		"net_amount":           payout.NetAmount,
 		"status":               payout.Status,
 		"source":               payout.Source,
+		"provider":             payout.Provider,
+		"stripe_transfer_id":   payout.StripeTransferID,
 		"booking_ids":          bookingIDs,
 		"booking_count":        len(bookingIDs),
 		"bank_detail_snapshot": bankSnapshot,

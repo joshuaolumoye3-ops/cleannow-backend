@@ -342,6 +342,115 @@ func CreateStripeConnectedAccount(email, country string) (string, error) {
 	return id, nil
 }
 
+// CreateStripeCustomAccount creates a Connect "custom" account — unlike
+// Express, Custom accounts never redirect the person to a Stripe-hosted
+// page; the platform (this backend) collects and submits everything via
+// the API directly, so the person never sees the word "Stripe" anywhere.
+// Used for the cleaner "add/edit payout account" flow, which validates and
+// attaches the bank account entirely server-side.
+func CreateStripeCustomAccount(email, country string) (string, error) {
+	if country == "" {
+		country = "DE"
+	}
+	form := url.Values{}
+	form.Set("type", "custom")
+	form.Set("country", strings.ToUpper(country))
+	form.Set("email", email)
+	form.Set("capabilities[transfers][requested]", "true")
+	form.Set("business_type", "individual")
+
+	result, err := stripeDo(http.MethodPost, "/accounts", form)
+	if err != nil {
+		return "", err
+	}
+	id, _ := result["id"].(string)
+	if id == "" {
+		return "", errors.New("stripe did not return a connected account id")
+	}
+	return id, nil
+}
+
+// UpdateStripeAccountIndividual fills in the minimum identity fields Stripe
+// needs on a Custom account, and records ToS acceptance (required before
+// Stripe will enable payouts on a Custom account, and — since there's no
+// hosted Stripe page for the person to accept it on themselves — must be
+// recorded by the platform with the actual person's IP/timestamp, per
+// Stripe's "service agreement" requirements for platforms that fully
+// control onboarding).
+func UpdateStripeAccountIndividual(accountID, firstName, lastName, email, phone, clientIP string) error {
+	if accountID == "" {
+		return errors.New("stripe account id is required")
+	}
+	form := url.Values{}
+	if firstName != "" {
+		form.Set("individual[first_name]", firstName)
+	}
+	if lastName != "" {
+		form.Set("individual[last_name]", lastName)
+	}
+	if email != "" {
+		form.Set("individual[email]", email)
+	}
+	if phone != "" {
+		form.Set("individual[phone]", phone)
+	}
+	if clientIP != "" {
+		form.Set("tos_acceptance[date]", strconv.FormatInt(time.Now().Unix(), 10))
+		form.Set("tos_acceptance[ip]", clientIP)
+	}
+	if len(form) == 0 {
+		return nil
+	}
+	_, err := stripeDo(http.MethodPost, "/accounts/"+accountID, form)
+	return err
+}
+
+// SetStripeExternalBankAccount attaches (and validates) a bank account on a
+// connected account. This is the actual "is this account number real"
+// check: Stripe validates the format/checksum (IBAN check digits, routing
+// number checksums, etc.) synchronously and returns a descriptive error
+// immediately if the details don't check out — that error is safe to show
+// directly to the person as "we couldn't verify that account".
+//
+// Replaces any existing external bank account on the connected account
+// (Stripe only pays out to the most recently added default one), so
+// "editing" a cleaner's saved account is just calling this again.
+func SetStripeExternalBankAccount(accountID, country, currency, accountHolderName, accountNumber string) (string, error) {
+	if accountID == "" {
+		return "", errors.New("stripe account id is required")
+	}
+	if accountHolderName == "" || accountNumber == "" {
+		return "", errors.New("account holder name and account number are required")
+	}
+	if country == "" {
+		country = "DE"
+	}
+	if currency == "" {
+		currency = "eur"
+	}
+
+	form := url.Values{}
+	form.Set("external_account[object]", "bank_account")
+	form.Set("external_account[country]", strings.ToUpper(country))
+	form.Set("external_account[currency]", strings.ToLower(currency))
+	form.Set("external_account[account_holder_name]", accountHolderName)
+	form.Set("external_account[account_holder_type]", "individual")
+	form.Set("external_account[account_number]", accountNumber)
+	// default_for_currency ensures this replaces any previously attached
+	// account as the one Stripe actually pays out to.
+	form.Set("default_for_currency", "true")
+
+	result, err := stripeDo(http.MethodPost, "/accounts/"+accountID+"/external_accounts", form)
+	if err != nil {
+		return "", err
+	}
+	id, _ := result["id"].(string)
+	if id == "" {
+		return "", errors.New("stripe did not return an external account id")
+	}
+	return id, nil
+}
+
 // CreateStripeAccountOnboardingLink returns a one-time-use hosted URL that
 // walks the cleaner through KYC + bank account entry directly on Stripe.
 // refreshURL is where Stripe sends them if the link expires (they resume

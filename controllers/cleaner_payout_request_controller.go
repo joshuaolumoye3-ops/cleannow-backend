@@ -3,9 +3,7 @@ package controllers
 import (
 	"net/http"
 
-	"github.com/cleaners/cleannow-backend/database"
 	"github.com/cleaners/cleannow-backend/dto"
-	"github.com/cleaners/cleannow-backend/models"
 	"github.com/cleaners/cleannow-backend/services"
 	"github.com/cleaners/cleannow-backend/utils"
 	"github.com/gin-gonic/gin"
@@ -29,39 +27,34 @@ func GetPayoutWithdrawalInfo(c *gin.Context) {
 	utils.Success(c, http.StatusOK, "withdrawal info retrieved", info)
 }
 
-// StartCleanerStripeOnboarding creates (if needed) the cleaner's Stripe
-// Connect account and returns a fresh hosted onboarding URL. The frontend
-// should open this URL (in-app browser / new tab) and let Stripe collect
-// KYC + bank account details directly — nothing sensitive passes through
-// this backend.
-func StartCleanerStripeOnboarding(c *gin.Context) {
+// UpsertCleanerBankAccount saves (or edits) the cleaner's payout account.
+// Validates the account details in real time — a rejected/invalid account
+// returns a clear error and nothing is saved; a valid one is confirmed and
+// stored immediately.
+func UpsertCleanerBankAccount(c *gin.Context) {
 	cleanerID, err := getUserIDFromContext(c)
 	if err != nil {
 		utils.Unauthorized(c, "unauthenticated")
 		return
 	}
 
-	email, _ := c.Get("user_email")
-	emailStr, _ := email.(string)
-	if emailStr == "" {
-		var user models.User
-		if err := database.DB.Select("email").First(&user, "id = ?", cleanerID).Error; err == nil {
-			emailStr = user.Email
-		}
+	var req dto.UpsertBankAccountRequest
+	if !bindJSON(c, &req) {
+		return
 	}
 
-	url, err := services.StartCleanerStripeOnboarding(cleanerID, emailStr)
+	result, err := services.UpsertCleanerBankAccount(cleanerID, req, c.ClientIP())
 	if err != nil {
 		utils.BadRequest(c, err.Error(), nil)
 		return
 	}
-	utils.Success(c, http.StatusOK, "stripe onboarding link created", gin.H{"onboarding_url": url})
+	utils.Success(c, http.StatusOK, "payout account saved", result)
 }
 
-// GetCleanerStripeStatus re-checks the cleaner's Stripe Connect account
-// status directly with Stripe (payouts_enabled, details_submitted) so the
-// app can show "you're all set" vs "finish setting up Stripe" accurately.
-func GetCleanerStripeStatus(c *gin.Context) {
+// GetCleanerPayoutAccountStatus reports whether the cleaner's saved payout
+// account is fully verified and able to receive money — re-checked live
+// against the payment provider on every call, never a stale cached value.
+func GetCleanerPayoutAccountStatus(c *gin.Context) {
 	cleanerID, err := getUserIDFromContext(c)
 	if err != nil {
 		utils.Unauthorized(c, "unauthenticated")
@@ -73,8 +66,9 @@ func GetCleanerStripeStatus(c *gin.Context) {
 		utils.InternalError(c, err.Error())
 		return
 	}
-	utils.Success(c, http.StatusOK, "stripe status retrieved", status)
+	utils.Success(c, http.StatusOK, "payout account status retrieved", status)
 }
+
 // available balance. It never pays anything out itself — it creates a
 // "pending" payout that an admin must review and release before any money
 // moves.
