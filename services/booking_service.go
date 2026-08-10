@@ -71,7 +71,11 @@ func TransitionBookingStatus(tx *gorm.DB, booking *models.Booking, toStatus stri
 }
 
 func normalizeBookingFrequency(freq string) string {
-	return strings.ReplaceAll(strings.TrimSpace(strings.ToLower(freq)), "-", "_")
+	normalized := strings.ReplaceAll(strings.TrimSpace(strings.ToLower(freq)), "-", "_")
+	if normalized == "" {
+		return "one_time"
+	}
+	return normalized
 }
 
 func normalizeCancellationReason(reason string) string {
@@ -107,9 +111,13 @@ func normalizeBookingExtras(extras []dto.BookingExtraRequest) []dto.BookingExtra
 //   - max_advance_days: the scheduled date cannot be further out than this
 //     many days from today.
 func validateBookingSchedule(scheduledDate time.Time, scheduledTime string, settings *models.PlatformSettings) error {
-	timeOfDay, err := time.Parse("15:04", strings.TrimSpace(scheduledTime))
+	trimmedTime := strings.TrimSpace(scheduledTime)
+	timeOfDay, err := time.Parse("15:04", trimmedTime)
 	if err != nil {
-		return errors.New("scheduled_time must be in HH:MM format")
+		timeOfDay, err = time.Parse("3:04", trimmedTime)
+		if err != nil {
+			return errors.New("scheduled_time must be in HH:MM format")
+		}
 	}
 
 	now := time.Now()
