@@ -102,10 +102,8 @@ func normalizeBookingExtras(extras []dto.BookingExtraRequest) []dto.BookingExtra
 // platform settings:
 //   - allow_same_day: if the requested date is today and this is false,
 //     the booking is rejected outright.
-//   - min_lead_time_hours: the scheduled date+time must be at least this
-//     many hours from now — applies whether or not it's a same-day
-//     booking, so a same-day slot 10 minutes from now is still rejected
-//     unless min_lead_time_hours is small enough to allow it.
+//   - min_lead_time_hours: if same-day bookings are allowed, the requested
+//     start time must still be at least this many hours from now.
 //   - max_advance_days: the scheduled date cannot be further out than this
 //     many days from today.
 func validateBookingSchedule(scheduledDate time.Time, scheduledTime string, settings *models.PlatformSettings) error {
@@ -125,14 +123,16 @@ func validateBookingSchedule(scheduledDate time.Time, scheduledTime string, sett
 	}
 
 	isSameDay := scheduledDate.Year() == now.Year() && scheduledDate.YearDay() == now.YearDay()
-	if isSameDay && !settings.AllowSameDay {
-		return errors.New("same-day bookings are not currently available; please choose a later date")
-	}
+	if isSameDay {
+		if !settings.AllowSameDay {
+			return errors.New("same-day bookings are not currently available; please choose a later date")
+		}
 
-	if settings.MinLeadTimeHours > 0 {
-		minAllowed := now.Add(time.Duration(settings.MinLeadTimeHours) * time.Hour)
-		if scheduledAt.Before(minAllowed) {
-			return fmt.Errorf("bookings must be scheduled at least %d hour(s) in advance", settings.MinLeadTimeHours)
+		if settings.MinLeadTimeHours > 0 {
+			minAllowed := now.Add(time.Duration(settings.MinLeadTimeHours) * time.Hour)
+			if scheduledAt.Before(minAllowed) {
+				return fmt.Errorf("same-day bookings must be scheduled at least %d hour(s) in advance", settings.MinLeadTimeHours)
+			}
 		}
 	}
 
