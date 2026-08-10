@@ -16,6 +16,39 @@ type editRecurringScheduleRequest struct {
 	Frequency     string `json:"frequency" binding:"omitempty,oneof=weekly biweekly monthly"`
 }
 
+// UpdateRecurringAutoFund toggles automatic charging for a series, or
+// changes its lead time.
+func UpdateRecurringAutoFund(c *gin.Context) {
+	seriesID, err := uuid.Parse(c.Param("series_id"))
+	if err != nil {
+		utils.BadRequest(c, "invalid series_id", nil)
+		return
+	}
+	clientID, err := getUserIDFromContext(c)
+	if err != nil {
+		utils.Fail(c, http.StatusUnauthorized, "unauthorized", nil)
+		return
+	}
+
+	var req struct {
+		Enabled   bool `json:"enabled"`
+		LeadHours int  `json:"lead_hours" binding:"omitempty,oneof=2 24"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		utils.BadRequest(c, "invalid request body", nil)
+		return
+	}
+
+	if err := services.UpdateRecurringAutoFund(seriesID, clientID, req.Enabled, req.LeadHours); err != nil {
+		utils.Fail(c, http.StatusBadRequest, err.Error(), nil)
+		return
+	}
+	utils.Success(c, http.StatusOK, "auto-fund settings updated", map[string]interface{}{
+		"auto_fund_enabled":    req.Enabled,
+		"auto_fund_lead_hours": req.LeadHours,
+	})
+}
+
 func GetRecurringSeries(c *gin.Context) {
 	seriesID := c.Param("series_id")
 	if _, err := uuid.Parse(seriesID); err != nil {

@@ -16,7 +16,14 @@ import (
 )
 
 const (
-	GenerateAheadCount = 4
+	// GenerateAheadCount: how many upcoming occurrences a recurring series
+	// keeps generated/in-flight at once. Deliberately 1 — each occurrence
+	// is only created (and charged) one at a time, either by the client
+	// explicitly opening/paying for the next one (OpenNextRecurringOccurrence)
+	// or automatically ahead of its scheduled time (see
+	// recurring_autofund_scheduler.go) — never pre-billing several weeks
+	// in advance.
+	GenerateAheadCount = 1
 )
 
 type recurringExtraSnapshot struct {
@@ -178,7 +185,7 @@ func GenerateUpcomingBookings(seriesID string, count int, db *gorm.DB) error {
 			return err
 		}
 
-		series.NextGenerationDate = advanceRecurringDate(series.NextGenerationDate, series.Frequency)
+		series.NextGenerationDate = advanceRecurringDate(series.NextGenerationDate, series.Frequency, series.DayOfWeek, series.SecondDayOfWeek)
 	}
 
 	if err := db.Model(&series).Update("next_generation_date", series.NextGenerationDate).Error; err != nil {
@@ -458,13 +465,41 @@ func GetRecurringSeries(seriesID, clientID string) (map[string]interface{}, erro
 		"id":                   series.ID.String(),
 		"frequency":            series.Frequency,
 		"day_of_week":          series.DayOfWeek,
+		"second_day_of_week":   series.SecondDayOfWeek,
 		"preferred_time":       series.PreferredTime,
 		"status":               series.Status,
 		"next_generation_date": series.NextGenerationDate.Format("2006-01-02"),
+		"auto_fund_enabled":    series.AutoFundEnabled,
+		"auto_fund_lead_hours": series.AutoFundLeadHours,
 		"upcoming_bookings":    upcoming,
 		"past_bookings":        past,
 		"cancelled_bookings":   cancelled,
 	}, nil
+}
+
+// UpdateRecurringAutoFund lets the client turn automatic charging on/off for
+// an active series, or change how far ahead of each occurrence it charges.
+// Purely a settings change — never touches money itself; the next actual
+// charge attempt (recurring_autofund_scheduler.go, or a manual "open next")
+// picks up the new setting on its own.
+func UpdateRecurringAutoFund(seriesID, clientID uuid.UUID, enabled bool, leadHours int) error {
+	if leadHours != 2 && leadHours != 24 {
+		leadHours = 24
+	}
+
+	result := database.DB.Model(&models.RecurringSeries{}).
+		Where("id = ? AND client_id = ?", seriesID, clientID).
+		Updates(map[string]interface{}{
+			"auto_fund_enabled":    enabled,
+			"auto_fund_lead_hours": leadHours,
+		})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return errors.New("recurring series not found")
+	}
+	return nil
 }
 
 func queryRecurringBookingSummaries(seriesID uuid.UUID, statuses []string, limit int) ([]map[string]interface{}, error) {
@@ -525,11 +560,37 @@ func calculateNextGenerationDate(from time.Time, dayOfWeek int, frequency string
 	return target
 }
 
-func advanceRecurringDate(current time.Time, frequency string) time.Time {
+// nextDateForDays returns the earliest date strictly after `from` that
+// falls on one of the given weekdays (time.Sunday=0 .. time.Saturday=6).
+// Used for "twice a week" series, where occurrences alternate between two
+// selected days regardless of the series' nominal Frequency.
+func nextDateForDays(from time.Time, days []int) time.Time {
+	from = time.Date(from.Year(), from.Month(), from.Day(), 0, 0, 0, 0, from.Location())
+	best := from.AddDate(0, 0, 8) // sentinel far enough to always be replaced
+	for _, d := range days {
+		daysUntil := (d - int(from.Weekday()) + 7) % 7
+		if daysUntil == 0 {
+			daysUntil = 7 // strictly after `from`, never same day again
+		}
+		candidate := from.AddDate(0, 0, daysUntil)
+		if candidate.Before(best) {
+			best = candidate
+		}
+	}
+	return best
+}
+
+// advanceRecurringDate computes the next occurrence date after `current`.
+// If secondDayOfWeek is non-nil, the series runs twice a week and alternates
+// between dayOfWeek/secondDayOfWeek regardless of frequency.
+func advanceRecurringDate(current time.Time, frequency string, dayOfWeek int, secondDayOfWeek *int) time.Time {
+	if secondDayOfWeek != nil {
+		return nextDateForDays(current, []int{dayOfWeek, *secondDayOfWeek})
+	}
 	if frequency == "weekly" {
 		return current.AddDate(0, 0, 7)
 	}
-	if frequency == "biweekly" {
+	if frequency == "bi_weekly" || frequency == "biweekly" {
 		return current.AddDate(0, 0, 14)
 	}
 	if frequency == "monthly" {

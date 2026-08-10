@@ -221,16 +221,24 @@ func CreateBooking(clientID uuid.UUID, req dto.CreateBookingRequest) (*dto.Creat
 			extrasSnapshot = string(payload)
 		}
 
+		leadHours := req.AutoFundLeadHours
+		if leadHours == 0 {
+			leadHours = 24
+		}
+
 		series := &models.RecurringSeries{
 			ClientID:           clientID,
 			ServiceID:          serviceID,
 			AddressID:          addressID,
 			Frequency:          req.Frequency,
 			DayOfWeek:          int(scheduledDate.Weekday()),
+			SecondDayOfWeek:    req.SecondDayOfWeek,
 			PreferredTime:      req.ScheduledTime,
 			ExtrasSnapshot:     extrasSnapshot,
 			Status:             models.RecurringSeriesStatusActive,
 			NextGenerationDate: scheduledDate,
+			AutoFundEnabled:    req.AutoFundEnabled,
+			AutoFundLeadHours:  leadHours,
 		}
 
 		if err := database.DB.Transaction(func(tx *gorm.DB) error {
@@ -1268,6 +1276,13 @@ func ReviewBooking(clientID, bookingID uuid.UUID, req dto.ReviewBookingRequest) 
 		return nil, errors.New("booking can only be reviewed after completion")
 	}
 
+	if booking.CleanerID == nil {
+		return nil, errors.New("this booking has no assigned cleaner to review")
+	}
+	if req.Rating < 1 || req.Rating > 5 {
+		return nil, errors.New("rating must be between 1 and 5")
+	}
+
 	var existing models.Review
 	if err := database.DB.Where("booking_id = ?", booking.ID).First(&existing).Error; err == nil {
 		return nil, errors.New("booking has already been reviewed")
@@ -1275,10 +1290,11 @@ func ReviewBooking(clientID, bookingID uuid.UUID, req dto.ReviewBookingRequest) 
 		return nil, err
 	}
 
+	cleanerID := *booking.CleanerID
 	review := &models.Review{
 		BookingID: booking.ID,
 		ClientID:  clientID,
-		CleanerID: uuid.Nil,
+		CleanerID: cleanerID,
 		Rating:    req.Rating,
 		Comment:   req.Comment,
 	}
@@ -1287,12 +1303,57 @@ func ReviewBooking(clientID, bookingID uuid.UUID, req dto.ReviewBookingRequest) 
 		if err := tx.Create(review).Error; err != nil {
 			return err
 		}
-		return TransitionBookingStatus(tx, booking, nextStatus, "booking reviewed", "client")
+		if err := TransitionBookingStatus(tx, booking, nextStatus, "booking reviewed", "client"); err != nil {
+			return err
+		}
+
+		// Recompute this cleaner's average rating from every review they've
+		// ever received — the field several other systems already depend
+		// on (matching engine ranking, tier upgrade eligibility, admin
+		// dashboards) but that was never actually being written to.
+		var avgRating float64
+		if err := tx.Model(&models.Review{}).
+			Where("cleaner_id = ?", cleanerID).
+			Select("COALESCE(AVG(rating), 0)").
+			Scan(&avgRating).Error; err != nil {
+			return fmt.Errorf("recomputing average rating: %w", err)
+		}
+		if err := tx.Model(&models.CleanerProfile{}).
+			Where("user_id = ?", cleanerID).
+			UpdateColumn("average_rating", avgRating).Error; err != nil {
+			return fmt.Errorf("saving average rating: %w", err)
+		}
+
+		// If this was an occurrence of a recurring series, this cleaner
+		// becomes the series' preferred cleaner for future occurrences
+		// (see recurring_autofund_scheduler.go) — they did the work and
+		// earned the client's trust, so future auto-funded occurrences
+		// route straight to them instead of the open matching pool.
+		if booking.RecurringSeriesID != nil {
+			if err := tx.Model(&models.RecurringSeries{}).
+				Where("id = ?", *booking.RecurringSeriesID).
+				UpdateColumn("preferred_cleaner_id", cleanerID).Error; err != nil {
+				return fmt.Errorf("setting preferred cleaner: %w", err)
+			}
+		}
+
+		return nil
 	})
 
 	if err != nil {
 		return nil, fmt.Errorf("reviewing booking: %w", err)
 	}
+
+	_ = DispatchNotification(DispatchParams{
+		UserID:    cleanerID.String(),
+		EventType: models.EventAdminMessage,
+		Title:     "New review received",
+		Body:      fmt.Sprintf("You received a %d-star review.", req.Rating),
+		Data: map[string]interface{}{
+			"booking_id": booking.ID,
+			"rating":     req.Rating,
+		},
+	}, nil)
 
 	return review, nil
 }

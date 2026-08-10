@@ -56,6 +56,13 @@ func GetClientProfile(userID uuid.UUID) (*dto.GetProfileResponse, error) {
 		return nil, fmt.Errorf("fetching client average rating: %w", err)
 	}
 
+	var totalReviewsGiven int64
+	if err := database.DB.Table("reviews").
+		Where("client_id = ?", userID).
+		Count(&totalReviewsGiven).Error; err != nil {
+		return nil, fmt.Errorf("fetching client review count: %w", err)
+	}
+
 	resp := &dto.GetProfileResponse{
 		ID:             user.ID.String(),
 		Email:          user.Email,
@@ -68,6 +75,7 @@ func GetClientProfile(userID uuid.UUID) (*dto.GetProfileResponse, error) {
 		TotalBookings:  bookingTotals.TotalBookings,
 		TotalSpent:     totalSpent,
 		AverageRating:  averageRating,
+		TotalReviewsGiven: totalReviewsGiven,
 		ProfileSet:     profileExists && profile.PropertyType != "",
 	}
 

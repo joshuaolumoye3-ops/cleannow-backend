@@ -36,6 +36,7 @@ func main() {
 	// disable them (auto_payout_enabled=false, expiry_time_minutes<=0).
 	services.StartPayoutScheduler(0)
 	services.StartBookingExpirySweeper(0)
+	services.StartRecurringAutoFundScheduler(0)
 
 	// 4. Setup Gin router
 	engine := gin.Default()

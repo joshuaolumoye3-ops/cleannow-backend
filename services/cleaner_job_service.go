@@ -674,6 +674,19 @@ func GetCleanerJobDetail(bookingID string, cleanerID uuid.UUID) (map[string]inte
 		return nil, err
 	}
 
+	// The cleaner should be able to see who they're cleaning for — name
+	// and photo only, never contact details (those stay behind the chat
+	// system once matched).
+	var client models.User
+	clientInfo := map[string]interface{}{"full_name": "Client", "profile_photo_url": nil}
+	if err := database.DB.Select("id", "full_name").First(&client, "id = ?", booking.ClientID).Error; err == nil {
+		clientInfo["full_name"] = client.FullName
+		var clientProfile models.ClientProfile
+		if err := database.DB.Select("profile_photo_url").Where("user_id = ?", booking.ClientID).First(&clientProfile).Error; err == nil {
+			clientInfo["profile_photo_url"] = clientProfile.ProfilePhotoURL
+		}
+	}
+
 	// Determine commission rate dynamically using cleaner commission rules / platform settings
 	var rate float64
 	if booking.CleanerID != nil {
@@ -686,7 +699,9 @@ func GetCleanerJobDetail(bookingID string, cleanerID uuid.UUID) (map[string]inte
 	estimatedEarnings := whatYouGet
 
 	return map[string]interface{}{
-		"booking_id": booking.ID,
+		"booking_id":           booking.ID,
+		"recurring_series_id":  booking.RecurringSeriesID,
+		"client":               clientInfo,
 		"service": map[string]interface{}{
 			"name":        service.Name,
 			"description": service.Description,
@@ -715,6 +730,88 @@ func GetCleanerJobDetail(bookingID string, cleanerID uuid.UUID) (map[string]inte
 		"platform_percentage": int(math.Round(rate * 100)),
 	}, nil
 }
+
+// GetCleanerRecurringTimeline returns every occurrence (past and upcoming)
+// of a recurring series, each tagged with a plain display_status so the app
+// can render a clean history: "done" for completed ones, "awaiting_payment"
+// for a generated-but-unpaid slot, "booked"/"active" once funded. A cleaner
+// can view this once they've completed at least one occurrence of the
+// series, or if they're currently its preferred cleaner.
+func GetCleanerRecurringTimeline(seriesID string, cleanerID uuid.UUID) (map[string]interface{}, error) {
+	sID, err := uuid.Parse(seriesID)
+	if err != nil {
+		return nil, errors.New("invalid series id")
+	}
+
+	var series models.RecurringSeries
+	if err := database.DB.First(&series, "id = ?", sID).Error; err != nil {
+		return nil, errors.New("recurring series not found")
+	}
+
+	var everWorkedCount int64
+	if err := database.DB.Model(&models.Booking{}).
+		Where("recurring_series_id = ? AND cleaner_id = ?", sID, cleanerID).
+		Count(&everWorkedCount).Error; err != nil {
+		return nil, err
+	}
+	isPreferred := series.PreferredCleanerID != nil && *series.PreferredCleanerID == cleanerID
+	if everWorkedCount == 0 && !isPreferred {
+		return nil, errors.New("you don't have access to this recurring series")
+	}
+
+	var bookings []models.Booking
+	if err := database.DB.Where("recurring_series_id = ?", sID).
+		Order("scheduled_date asc, scheduled_time asc").
+		Find(&bookings).Error; err != nil {
+		return nil, err
+	}
+
+	occurrences := make([]map[string]interface{}, 0, len(bookings))
+	for _, b := range bookings {
+		assignedToMe := b.CleanerID != nil && *b.CleanerID == cleanerID
+		occurrences = append(occurrences, map[string]interface{}{
+			"booking_id":      b.ID,
+			"scheduled_date":  b.ScheduledDate.Format("2006-01-02"),
+			"scheduled_time":  b.ScheduledTime,
+			"status":          b.Status,
+			"display_status":  recurringOccurrenceDisplayStatus(b.Status),
+			"total_price":     b.TotalPrice,
+			"assigned_to_me":  assignedToMe,
+		})
+	}
+
+	return map[string]interface{}{
+		"series_id":       series.ID,
+		"frequency":       series.Frequency,
+		"preferred_time":  series.PreferredTime,
+		"series_status":   series.Status,
+		"is_my_preferred": isPreferred,
+		"occurrences":     occurrences,
+	}, nil
+}
+
+// recurringOccurrenceDisplayStatus maps a booking's real (many-valued)
+// status onto a small, stable set of display states for the recurring
+// timeline UI — deliberately optimistic/neutral wording for not-yet-funded
+// slots ("awaiting payment") rather than anything alarming, since it's
+// completely normal for the next occurrence to sit unfunded for a while.
+func recurringOccurrenceDisplayStatus(status string) string {
+	switch status {
+	case string(dto.BookingStatusCompleted), string(dto.BookingStatusReviewed):
+		return "done"
+	case string(dto.BookingStatusDraft), string(dto.BookingStatusPendingPayment):
+		return "awaiting_payment"
+	case string(dto.BookingStatusPaymentHeld), string(dto.BookingStatusMatching), string(dto.BookingStatusNotified):
+		return "booked"
+	case string(dto.BookingStatusConfirmed), string(dto.BookingStatusOnTheWay), string(dto.BookingStatusInProgress), string(dto.BookingStatusReviewing), string(dto.BookingStatusDisputed):
+		return "active"
+	case string(dto.BookingStatusCancelledFullRefund), string(dto.BookingStatusCancelledWithFee), string(dto.BookingStatusBookingExpired):
+		return "cancelled"
+	default:
+		return strings.ToLower(status)
+	}
+}
+
 
 type ChecklistTaskUpdate struct {
 	ID       string `json:"id"`

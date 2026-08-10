@@ -21,6 +21,10 @@ type GetProfileResponse struct {
 	TotalBookings   int64     `json:"total_bookings"`
 	TotalSpent      int64     `json:"total_spent"`
 	AverageRating   float64   `json:"average_rating"`
+	// TotalReviewsGiven: how many bookings this client has reviewed —
+	// computed live from the reviews table, never a stored counter, so it
+	// can never drift out of sync.
+	TotalReviewsGiven int64 `json:"total_reviews_given"`
 	ProfileSet      bool      `json:"profile_set"`
 }
 

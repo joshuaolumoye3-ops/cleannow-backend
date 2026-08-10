@@ -166,6 +166,26 @@ func GetCleanerJobDetail(c *gin.Context) {
 	utils.Success(c, http.StatusOK, "job detail retrieved", job)
 }
 
+// GetCleanerRecurringTimeline returns the full occurrence history/schedule
+// for a recurring series the cleaner has worked (or is the preferred
+// cleaner for), so they can see completed cleanings, the current one, and
+// whether the next one has been funded yet.
+func GetCleanerRecurringTimeline(c *gin.Context) {
+	cleanerID, err := getUserIDFromContext(c)
+	if err != nil {
+		utils.Unauthorized(c, "unauthenticated")
+		return
+	}
+	seriesID := c.Param("seriesId")
+
+	timeline, err := services.GetCleanerRecurringTimeline(seriesID, cleanerID)
+	if err != nil {
+		utils.Fail(c, http.StatusNotFound, err.Error(), nil)
+		return
+	}
+	utils.Success(c, http.StatusOK, "recurring timeline retrieved", timeline)
+}
+
 type checklistTaskRequest struct {
 	ID       string `json:"id"`
 	Label    string `json:"label"`

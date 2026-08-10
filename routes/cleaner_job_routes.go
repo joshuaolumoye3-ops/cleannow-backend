@@ -17,6 +17,7 @@ func RegisterCleanerJobRoutes(rg *gin.RouterGroup) {
 		group.POST("/jobs/:id/decline", controllers.DeclineJob)
 		group.GET("/jobs", controllers.GetCleanerJobs)
 		group.GET("/jobs/:id", controllers.GetCleanerJobDetail)
+		group.GET("/jobs/recurring/:seriesId", controllers.GetCleanerRecurringTimeline)
 		group.POST("/jobs/:id/mark-arrived", controllers.MarkJobArrived)
 		group.POST("/jobs/:id/sync-checklist", controllers.SyncJobChecklistProgress)
 		group.POST("/jobs/:id/approve-checklist", controllers.ApproveJobChecklistProgress)

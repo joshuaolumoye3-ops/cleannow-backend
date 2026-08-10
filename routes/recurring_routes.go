@@ -17,5 +17,6 @@ func RegisterRecurringRoutes(rg *gin.RouterGroup) {
 		recurringRoutes.PUT(":series_id/edit-schedule", controllers.EditRecurringSchedule)
 		recurringRoutes.DELETE(":series_id/cancel", controllers.CancelRecurringSeries)
 		recurringRoutes.POST(":series_id/open-next", controllers.OpenNextRecurringOccurrence)
+		recurringRoutes.PUT(":series_id/auto-fund", controllers.UpdateRecurringAutoFund)
 	}
 }

@@ -14,6 +14,19 @@ type CreateBookingRequest struct {
 	// platform's express_job_surcharge setting is enabled, the admin-
 	// configured express_job_surcharge_amount is added to the total price.
 	IsExpress bool `json:"is_express"`
+	// SecondDayOfWeek: only meaningful for recurring bookings. When set,
+	// the series runs twice a week — once on the weekday derived from
+	// ScheduledDate, once on this weekday (0=Sunday..6=Saturday).
+	SecondDayOfWeek *int `json:"second_day_of_week" binding:"omitempty,gte=0,lte=6"`
+	// AutoFundEnabled: only meaningful for recurring bookings. When true,
+	// the platform automatically charges the client's saved card ahead of
+	// each future occurrence instead of requiring a manual "pay now" per
+	// occurrence.
+	AutoFundEnabled bool `json:"auto_fund_enabled"`
+	// AutoFundLeadHours: how far ahead of the scheduled time to attempt
+	// the automatic charge. Only 24 (the night before) or 2 (last-minute)
+	// are accepted; defaults to 24 when omitted.
+	AutoFundLeadHours int `json:"auto_fund_lead_hours" binding:"omitempty,oneof=2 24"`
 }
 
 type BookingExtraRequest struct {
