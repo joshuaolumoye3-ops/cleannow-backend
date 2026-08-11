@@ -7,6 +7,14 @@ import (
 	"log"
 	"strings"
 	"time"
+	_ "time/tzdata" // embeds the IANA timezone database into the binary, so
+	// time.LoadLocation below works even on minimal Docker images (e.g.
+	// distroless/alpine without the OS tzdata package installed) — without
+	// this, LoadLocation silently falls back to UTC on such images, which
+	// was the actual root cause of same-day bookings being rejected: the
+	// server's raw clock runs UTC while the business operates in
+	// Europe/Berlin (UTC+1/+2), so "9am today" was being compared against
+	// a UTC "now" 1-2 hours ahead of real local time.
 
 	"github.com/cleaners/cleannow-backend/database"
 	"github.com/cleaners/cleannow-backend/dto"
@@ -15,6 +23,29 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
+
+// businessLocationFor resolves the timezone every scheduling decision in
+// this file should be made against, from platform_settings.timezone —
+// admin-configurable (no code change/redeploy needed to correctly serve a
+// different country) rather than hardcoded. Falls back to Europe/Berlin,
+// then UTC, if the configured value is empty or invalid, logging a warning
+// either way rather than failing the request outright.
+func businessLocationFor(settings *models.PlatformSettings) *time.Location {
+	tz := "Europe/Berlin"
+	if settings != nil && strings.TrimSpace(settings.Timezone) != "" {
+		tz = strings.TrimSpace(settings.Timezone)
+	}
+	loc, err := time.LoadLocation(tz)
+	if err != nil {
+		log.Printf("[booking] invalid timezone %q in platform settings, falling back to Europe/Berlin: %v", tz, err)
+		loc, err = time.LoadLocation("Europe/Berlin")
+		if err != nil {
+			log.Printf("[booking] failed to load Europe/Berlin timezone, falling back to UTC: %v", err)
+			return time.UTC
+		}
+	}
+	return loc
+}
 
 const (
 	PaymentStatusPending  = "pending"
@@ -126,10 +157,11 @@ func validateBookingSchedule(scheduledDate time.Time, scheduledTime string, sett
 		return errors.New("scheduled_time must be in HH:MM format")
 	}
 
-	now := time.Now()
+	businessLocation := businessLocationFor(settings)
+	now := time.Now().In(businessLocation)
 	scheduledAt := time.Date(
 		scheduledDate.Year(), scheduledDate.Month(), scheduledDate.Day(),
-		timeOfDay.Hour(), timeOfDay.Minute(), 0, 0, now.Location(),
+		timeOfDay.Hour(), timeOfDay.Minute(), 0, 0, businessLocation,
 	)
 
 	if scheduledAt.Before(now) {

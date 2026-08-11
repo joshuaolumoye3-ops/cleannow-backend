@@ -15,6 +15,7 @@ type adminPlatformSettingsUpdateRequest struct {
 	SupportEmail *string `json:"support_email"`
 	SupportPhone *string `json:"support_phone"`
 	Region       *string `json:"region"`
+	Timezone     *string `json:"timezone" binding:"omitempty"`
 	Currency     *string `json:"currency"`
 	// Booking
 	ExpiryTimeMinutes   *int  `json:"expiry_time_minutes"`
@@ -80,6 +81,7 @@ func UpdateAdminPlatformSettings(c *gin.Context) {
 		SupportEmail: req.SupportEmail,
 		SupportPhone: req.SupportPhone,
 		Region:       req.Region,
+		Timezone:     req.Timezone,
 		Currency:     req.Currency,
 		// Booking
 		ExpiryTimeMinutes:   req.ExpiryTimeMinutes,

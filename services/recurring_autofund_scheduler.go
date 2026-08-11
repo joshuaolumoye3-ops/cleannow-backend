@@ -2,6 +2,7 @@ package services
 
 import (
 	"errors"
+	"fmt"
 	"log"
 	"time"
 
@@ -67,8 +68,14 @@ func runRecurringAutoFundTick() {
 }
 
 func processAutoFundSeries(series models.RecurringSeries) error {
+	settings, err := GetPlatformSettings()
+	if err != nil {
+		return fmt.Errorf("loading platform settings: %w", err)
+	}
+	loc := businessLocationFor(settings)
+
 	var lastBooking models.Booking
-	err := database.DB.Where("recurring_series_id = ?", series.ID).
+	err = database.DB.Where("recurring_series_id = ?", series.ID).
 		Order("scheduled_date desc, scheduled_time desc").
 		First(&lastBooking).Error
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -85,16 +92,16 @@ func processAutoFundSeries(series models.RecurringSeries) error {
 		if lastBooking.Status == string(dto.BookingStatusDraft) || lastBooking.Status == string(dto.BookingStatusPendingPayment) {
 			// An occurrence already exists unpaid — attempt to charge THAT
 			// one rather than generating a duplicate.
-			return attemptAutoCharge(series, lastBooking)
+			return attemptAutoCharge(series, lastBooking, loc)
 		}
 		// Anything else (COMPLETED, REVIEWED, CANCELLED_*, BOOKING_EXPIRED)
 		// means the previous occurrence is done — fall through to generate
 		// the next one below.
 	}
 
-	nextScheduledAt := combineDateTime(series.NextGenerationDate, series.PreferredTime)
+	nextScheduledAt := combineDateTime(series.NextGenerationDate, series.PreferredTime, loc)
 	leadWindow := time.Duration(series.AutoFundLeadHours) * time.Hour
-	now := time.Now()
+	now := time.Now().In(loc)
 
 	if now.Before(nextScheduledAt.Add(-leadWindow)) {
 		// Too early — the lead window for this occurrence hasn't opened yet.
@@ -112,13 +119,13 @@ func processAutoFundSeries(series models.RecurringSeries) error {
 		return err
 	}
 
-	return attemptAutoCharge(series, newBooking)
+	return attemptAutoCharge(series, newBooking, loc)
 }
 
-func attemptAutoCharge(series models.RecurringSeries, booking models.Booking) error {
-	scheduledAt := combineDateTime(booking.ScheduledDate, booking.ScheduledTime)
+func attemptAutoCharge(series models.RecurringSeries, booking models.Booking, loc *time.Location) error {
+	scheduledAt := combineDateTime(booking.ScheduledDate, booking.ScheduledTime, loc)
 	leadWindow := time.Duration(series.AutoFundLeadHours) * time.Hour
-	now := time.Now()
+	now := time.Now().In(loc)
 
 	if now.Before(scheduledAt.Add(-leadWindow)) {
 		return nil
@@ -229,10 +236,10 @@ func notifyClientAutoFundFailed(series models.RecurringSeries, booking models.Bo
 	}, nil)
 }
 
-func combineDateTime(date time.Time, hhmm string) time.Time {
+func combineDateTime(date time.Time, hhmm string, loc *time.Location) time.Time {
 	t, err := time.Parse("15:04", hhmm)
 	if err != nil {
 		return date
 	}
-	return time.Date(date.Year(), date.Month(), date.Day(), t.Hour(), t.Minute(), 0, 0, time.Now().Location())
+	return time.Date(date.Year(), date.Month(), date.Day(), t.Hour(), t.Minute(), 0, 0, loc)
 }

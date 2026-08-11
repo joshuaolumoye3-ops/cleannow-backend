@@ -56,7 +56,7 @@ func runPayoutSchedulerTick() {
 		return
 	}
 
-	if !isPayoutScheduleWindowOpen(settings.PayoutSchedule, time.Now()) {
+	if !isPayoutScheduleWindowOpen(settings.PayoutSchedule, time.Now().In(businessLocationFor(settings))) {
 		return
 	}
 

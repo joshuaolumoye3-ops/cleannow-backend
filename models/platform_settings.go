@@ -14,6 +14,13 @@ type PlatformSettings struct {
 	SupportEmail string `gorm:"type:varchar(255)" json:"support_email"`
 	SupportPhone string `gorm:"type:varchar(20)" json:"support_phone"`
 	Region       string `gorm:"type:varchar(255)" json:"region"`
+	// Timezone: IANA timezone name (e.g. "Europe/Berlin", "Africa/Lagos",
+	// "America/New_York") that every scheduling decision — same-day
+	// cutoffs, min_lead_time_hours, max_advance_days, the payout
+	// scheduler's Friday/Saturday window — is evaluated against. Change
+	// this to redeploy the same codebase correctly for a different
+	// country/region, no code change needed.
+	Timezone     string `gorm:"type:varchar(64);not null;default:'Europe/Berlin'" json:"timezone"`
 	Currency     string `gorm:"type:varchar(3);default:'EUR'" json:"currency"`
 	// Booking settings
 	ExpiryTimeMinutes   int  `gorm:"not null;default:15" json:"expiry_time_minutes"`

@@ -126,7 +126,7 @@ func GetPayoutWithdrawalInfo(cleanerID uuid.UUID) (*dto.PayoutWithdrawalInfoResp
 		HasPendingRequest:   pendingCount > 0,
 		PayoutSchedule:      settings.PayoutSchedule,
 		AutoPayoutEnabled:   settings.AutoPayoutEnabled,
-		PayoutTimingMessage: buildPayoutTimingMessage(settings, time.Now()),
+		PayoutTimingMessage: buildPayoutTimingMessage(settings, time.Now().In(businessLocationFor(settings))),
 	}
 
 	if pendingCount > 0 {

@@ -264,6 +264,7 @@ func SeedPlatformSettings(db *gorm.DB) {
 		SupportEmail:                  "support@cleannow.de",
 		SupportPhone:                  "+49 821 45095341",
 		Region:                        "Augsburg, Germany",
+		Timezone:                      "Europe/Berlin",
 		Currency:                      "EUR",
 		ExpiryTimeMinutes:             15,
 		MaxAdvanceDays:                60,

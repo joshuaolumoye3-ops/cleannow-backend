@@ -2,6 +2,8 @@ package services
 
 import (
 	"errors"
+	"fmt"
+	"time"
 
 	"github.com/cleaners/cleannow-backend/database"
 	"github.com/cleaners/cleannow-backend/models"
@@ -14,6 +16,7 @@ type PlatformSettingsUpdateRequest struct {
 	SupportEmail *string `json:"support_email"`
 	SupportPhone *string `json:"support_phone"`
 	Region       *string `json:"region"`
+	Timezone     *string `json:"timezone" binding:"omitempty"`
 	Currency     *string `json:"currency"`
 	// Booking
 	ExpiryTimeMinutes   *int  `json:"expiry_time_minutes"`
@@ -74,6 +77,7 @@ func DefaultPlatformSettings() *models.PlatformSettings {
 		SupportEmail:                  "support@cleannow.de",
 		SupportPhone:                  "+49 821 45095341",
 		Region:                        "Augsburg, Germany",
+		Timezone:                      "Europe/Berlin",
 		Currency:                      "EUR",
 		ExpiryTimeMinutes:             15,
 		MaxAdvanceDays:                60,
@@ -160,6 +164,12 @@ func UpdatePlatformSettings(req PlatformSettingsUpdateRequest) (*models.Platform
 	}
 	if req.Region != nil {
 		updates["region"] = *req.Region
+	}
+	if req.Timezone != nil {
+		if _, err := time.LoadLocation(*req.Timezone); err != nil {
+			return fmt.Errorf("invalid timezone %q: %w", *req.Timezone, err)
+		}
+		updates["timezone"] = *req.Timezone
 	}
 	if req.Currency != nil {
 		updates["currency"] = *req.Currency
