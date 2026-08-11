@@ -334,9 +334,6 @@ func GetAvailableJobs(cleanerID uuid.UUID, query AvailableJobsQuery) (map[string
 			continue
 		}
 
-		// compute earnings dynamically based on cleaner's commission rate
-		rate := GetCommissionRate(cleanerID.String(), nil)
-		earnings := int64(float64(r.TotalPrice) * (1 - rate))
 		timeRemaining := 0
 		if r.ExpiresAt.Valid {
 			timeRemaining = int(r.ExpiresAt.Time.Sub(now).Seconds())
@@ -352,7 +349,6 @@ func GetAvailableJobs(cleanerID uuid.UUID, query AvailableJobsQuery) (map[string
 			"scheduled_time":      r.ScheduledTime,
 			"approximate_area":    fmt.Sprintf("%s, %s", r.City, r.State),
 			"total_price":         r.TotalPrice,
-			"estimated_earnings":  earnings,
 			"distance_km":         distance,
 			"time_remaining_secs": timeRemaining,
 			"expires_at": func() interface{} {
