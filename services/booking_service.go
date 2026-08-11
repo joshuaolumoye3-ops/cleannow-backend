@@ -1594,6 +1594,17 @@ func ApproveBookingCompletion(clientID, bookingID uuid.UUID) error {
 			return fmt.Errorf("capturing payment: %w", err)
 		}
 
+		// Lock in the commission split for this booking, permanently, right
+		// now — using the cleaner's commission rate as of THIS instant. See
+		// the field comments on models.Booking for why this must never be
+		// recomputed later from a possibly-different current rate.
+		if booking.CleanerID != nil {
+			rate := GetCommissionRate(booking.CleanerID.String(), tx)
+			commission := int64(float64(booking.TotalPrice) * rate)
+			booking.PlatformCommissionAmount = commission
+			booking.CleanerNetAmount = booking.TotalPrice - commission
+		}
+
 		if err := TransitionBookingStatus(tx, &booking, string(dto.BookingStatusReviewed), "client approved completed work", "client"); err != nil {
 			return err
 		}

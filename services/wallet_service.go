@@ -282,9 +282,31 @@ func GetCleanerPayoutDetail(cleanerID uuid.UUID, payoutID string) (map[string]in
 	return buildPayoutDetail(&payout)
 }
 
+// calculateCleanNetBalance sums a cleaner's NET (post-commission) earnings
+// across bookings matching the given status/payment filters.
+//
+// Uses each booking's snapshotted cleaner_net_amount (locked in at
+// ApproveBookingCompletion — see models.Booking's field comments) rather
+// than recomputing commission from the cleaner's CURRENT rate applied to
+// the gross total. That used to be the actual behavior here, and it was
+// wrong: if a cleaner's commission rate changes later (tier upgrade, admin
+// adjustment), it must never retroactively change what they're owed for
+// jobs already completed and paid for — this is real money, not a
+// display estimate.
+//
+// Bookings from before this snapshotting existed (cleaner_net_amount == 0)
+// fall back to today's rate applied to just that booking, so old data
+// doesn't silently show as €0 — new data is never subject to this
+// fallback since it's always snapshotted going forward.
 func calculateCleanNetBalance(cleanerID uuid.UUID, statuses []string, paymentStatus string, excludePaidPayouts bool) (int64, error) {
-	var gross sql.NullInt64
-	query := database.DB.Table("bookings").Select("SUM(bookings.total_price) as total").Joins("JOIN payments ON payments.booking_id = bookings.id")
+	type bookingAmount struct {
+		TotalPrice       int64
+		CleanerNetAmount int64
+	}
+
+	query := database.DB.Table("bookings").
+		Select("bookings.total_price, bookings.cleaner_net_amount").
+		Joins("JOIN payments ON payments.booking_id = bookings.id")
 	query = query.Where("bookings.cleaner_id = ? AND bookings.status IN ?", cleanerID, statuses)
 	if paymentStatus != "" {
 		query = query.Where("payments.status = ?", paymentStatus)
@@ -292,15 +314,33 @@ func calculateCleanNetBalance(cleanerID uuid.UUID, statuses []string, paymentSta
 	if excludePaidPayouts {
 		query = query.Where("NOT EXISTS (SELECT 1 FROM payouts pay WHERE pay.cleaner_id = bookings.cleaner_id AND pay.status != ? AND JSON_CONTAINS(pay.booking_ids, JSON_QUOTE(bookings.id)))", "failed")
 	}
-	if err := query.Scan(&gross).Error; err != nil {
+
+	var rows []bookingAmount
+	if err := query.Scan(&rows).Error; err != nil {
 		return 0, err
 	}
-	if !gross.Valid {
+	if len(rows) == 0 {
 		return 0, nil
 	}
-	rate := GetCommissionRate(cleanerID.String(), nil)
-	commission := int64(float64(gross.Int64) * rate)
-	return gross.Int64 - commission, nil
+
+	var fallbackRate float64
+	fallbackRateLoaded := false
+
+	var total int64
+	for _, row := range rows {
+		if row.CleanerNetAmount > 0 {
+			total += row.CleanerNetAmount
+			continue
+		}
+		if !fallbackRateLoaded {
+			fallbackRate = GetCommissionRate(cleanerID.String(), nil)
+			fallbackRateLoaded = true
+		}
+		commission := int64(float64(row.TotalPrice) * fallbackRate)
+		total += row.TotalPrice - commission
+	}
+
+	return total, nil
 }
 
 func calculateTotalGrossCompleted(cleanerID uuid.UUID) (int64, error) {

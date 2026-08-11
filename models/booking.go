@@ -33,6 +33,17 @@ type Booking struct {
 	ExpressSurcharge  int64          `gorm:"default:0" json:"express_surcharge"`
 	IsExpress         bool           `gorm:"default:false" json:"is_express"`
 	TotalPrice        int64          `gorm:"not null" json:"total_price"`
+	// PlatformCommissionAmount / CleanerNetAmount are snapshotted once,
+	// permanently, at the moment the client approves the completed job
+	// (ApproveBookingCompletion, when payment is actually captured) — the
+	// exact commission rate in effect for this cleaner at that instant,
+	// locked in. This is what a cleaner's available_balance is computed
+	// from. Deliberately NOT recomputed on the fly from the cleaner's
+	// current commission rate: if the rate changes later (a tier upgrade,
+	// an admin adjustment), that must never silently change what a
+	// cleaner is owed for jobs already paid out for.
+	PlatformCommissionAmount int64 `gorm:"default:0" json:"platform_commission_amount"`
+	CleanerNetAmount         int64 `gorm:"default:0" json:"cleaner_net_amount"`
 	PaymentID         *uuid.UUID     `gorm:"type:char(36)" json:"payment_id,omitempty"`
 	RecurringSeriesID *uuid.UUID     `gorm:"type:char(36);index" json:"recurring_series_id,omitempty"`
 	CreatedAt         time.Time      `gorm:"index:idx_status_created_at,priority:2" json:"created_at"`
