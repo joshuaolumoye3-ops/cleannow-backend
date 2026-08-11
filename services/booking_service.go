@@ -300,8 +300,6 @@ func CreateBooking(clientID uuid.UUID, req dto.CreateBookingRequest) (*dto.Creat
 		return nil, err
 	}
 
-	// Debug: log raw incoming scheduled date/time strings (helps detect client-side UTC conversions)
-	log.Printf("[booking][debug] CreateBooking received scheduled_date=%q scheduled_time=%q", req.ScheduledDate, req.ScheduledTime)
 	scheduledDate, err := time.Parse("2006-01-02", req.ScheduledDate)
 	if err != nil {
 		return nil, errors.New("scheduled_date must be in YYYY-MM-DD format")

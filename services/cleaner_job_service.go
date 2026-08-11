@@ -700,9 +700,9 @@ func GetCleanerJobDetail(bookingID string, cleanerID uuid.UUID) (map[string]inte
 	estimatedEarnings := whatYouGet
 
 	return map[string]interface{}{
-		"booking_id":           booking.ID,
-		"recurring_series_id":  booking.RecurringSeriesID,
-		"client":               clientInfo,
+		"booking_id":          booking.ID,
+		"recurring_series_id": booking.RecurringSeriesID,
+		"client":              clientInfo,
 		"service": map[string]interface{}{
 			"name":        service.Name,
 			"description": service.Description,
@@ -771,13 +771,13 @@ func GetCleanerRecurringTimeline(seriesID string, cleanerID uuid.UUID) (map[stri
 	for _, b := range bookings {
 		assignedToMe := b.CleanerID != nil && *b.CleanerID == cleanerID
 		occurrences = append(occurrences, map[string]interface{}{
-			"booking_id":      b.ID,
-			"scheduled_date":  b.ScheduledDate.Format("2006-01-02"),
-			"scheduled_time":  b.ScheduledTime,
-			"status":          b.Status,
-			"display_status":  recurringOccurrenceDisplayStatus(b.Status),
-			"total_price":     b.TotalPrice,
-			"assigned_to_me":  assignedToMe,
+			"booking_id":     b.ID,
+			"scheduled_date": b.ScheduledDate.Format("2006-01-02"),
+			"scheduled_time": b.ScheduledTime,
+			"status":         b.Status,
+			"display_status": recurringOccurrenceDisplayStatus(b.Status),
+			"total_price":    b.TotalPrice,
+			"assigned_to_me": assignedToMe,
 		})
 	}
 
@@ -812,7 +812,6 @@ func recurringOccurrenceDisplayStatus(status string) string {
 		return strings.ToLower(status)
 	}
 }
-
 
 type ChecklistTaskUpdate struct {
 	ID       string `json:"id"`
