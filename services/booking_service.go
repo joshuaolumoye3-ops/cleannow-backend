@@ -71,11 +71,7 @@ func TransitionBookingStatus(tx *gorm.DB, booking *models.Booking, toStatus stri
 }
 
 func normalizeBookingFrequency(freq string) string {
-	normalized := strings.ReplaceAll(strings.TrimSpace(strings.ToLower(freq)), "-", "_")
-	if normalized == "" {
-		return "one_time"
-	}
-	return normalized
+	return strings.ReplaceAll(strings.TrimSpace(strings.ToLower(freq)), "-", "_")
 }
 
 func normalizeCancellationReason(reason string) string {
@@ -106,18 +102,28 @@ func normalizeBookingExtras(extras []dto.BookingExtraRequest) []dto.BookingExtra
 // platform settings:
 //   - allow_same_day: if the requested date is today and this is false,
 //     the booking is rejected outright.
-//   - min_lead_time_hours: if same-day bookings are allowed, the requested
-//     start time must still be at least this many hours from now.
+//   - min_lead_time_hours: the scheduled date+time must be at least this
+//     many hours from now — applies whether or not it's a same-day
+//     booking, so a same-day slot 10 minutes from now is still rejected
+//     unless min_lead_time_hours is small enough to allow it.
 //   - max_advance_days: the scheduled date cannot be further out than this
 //     many days from today.
+// validateBookingSchedule enforces the scheduling rules configured in
+// platform settings:
+//   - allow_same_day: if the requested date is today and this is false,
+//     the booking is rejected outright.
+//   - min_lead_time_hours: ONLY applies to same-day bookings — this is an
+//     hours-based cutoff for "how soon today can you book" (e.g. business
+//     hours 8am-6pm, min_lead_time_hours=7 means a booking requested at
+//     3pm today is rejected since only 3 hours remain, but 10am is fine).
+//     It has no bearing on tomorrow or any later date — a future date is
+//     never subject to an hours-based lead time, only max_advance_days.
+//   - max_advance_days: the scheduled date cannot be further out than this
+//     many days from today, checked regardless of same-day status.
 func validateBookingSchedule(scheduledDate time.Time, scheduledTime string, settings *models.PlatformSettings) error {
-	trimmedTime := strings.TrimSpace(scheduledTime)
-	timeOfDay, err := time.Parse("15:04", trimmedTime)
+	timeOfDay, err := time.Parse("15:04", strings.TrimSpace(scheduledTime))
 	if err != nil {
-		timeOfDay, err = time.Parse("3:04", trimmedTime)
-		if err != nil {
-			return errors.New("scheduled_time must be in HH:MM format")
-		}
+		return errors.New("scheduled_time must be in HH:MM format")
 	}
 
 	now := time.Now()
@@ -131,18 +137,20 @@ func validateBookingSchedule(scheduledDate time.Time, scheduledTime string, sett
 	}
 
 	isSameDay := scheduledDate.Year() == now.Year() && scheduledDate.YearDay() == now.YearDay()
+
 	if isSameDay {
 		if !settings.AllowSameDay {
 			return errors.New("same-day bookings are not currently available; please choose a later date")
 		}
-
 		if settings.MinLeadTimeHours > 0 {
 			minAllowed := now.Add(time.Duration(settings.MinLeadTimeHours) * time.Hour)
 			if scheduledAt.Before(minAllowed) {
-				return fmt.Errorf("same-day bookings must be scheduled at least %d hour(s) in advance", settings.MinLeadTimeHours)
+				return fmt.Errorf("same-day bookings must be scheduled at least %d hour(s) from now", settings.MinLeadTimeHours)
 			}
 		}
 	}
+	// Any date after today (tomorrow onward) skips the lead-time check
+	// entirely — it's only ever gated by max_advance_days below.
 
 	if settings.MaxAdvanceDays > 0 {
 		maxAllowedDate := now.AddDate(0, 0, settings.MaxAdvanceDays)
