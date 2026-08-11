@@ -351,6 +351,7 @@ func GetAvailableJobs(cleanerID uuid.UUID, query AvailableJobsQuery) (map[string
 			"scheduled_date":      r.ScheduledDate,
 			"scheduled_time":      r.ScheduledTime,
 			"approximate_area":    fmt.Sprintf("%s, %s", r.City, r.State),
+			"total_price":         r.TotalPrice,
 			"estimated_earnings":  earnings,
 			"distance_km":         distance,
 			"time_remaining_secs": timeRemaining,
