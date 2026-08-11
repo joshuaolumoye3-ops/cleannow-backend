@@ -13,6 +13,6 @@ func RegisterAdminPayoutRoutes(rg *gin.RouterGroup) {
 		payouts.POST("/trigger-all", admin.TriggerAllAdminPayouts)
 		payouts.POST(":id/release", admin.ReleaseAdminPayout)
 		payouts.PUT(":id/hold", admin.HoldAdminPayout)
-		payouts.POST(":id/unhold", admin.UnholdAdminPayout)
+		payouts.PUT(":id/unhold", admin.UnholdAdminPayout)
 	}
 }

@@ -86,7 +86,14 @@ func GetCleanerEarnings(bookingID string, db *gorm.DB) (grossAmount int64, commi
 }
 
 func GetCleanerWalletSummary(cleanerID uuid.UUID) (map[string]interface{}, error) {
-	available, err := calculateCleanNetBalance(cleanerID, []string{"COMPLETED", "REVIEWED"}, "captured", true)
+	// Same ledger calculation as GetCleanerAvailableForWithdrawal
+	// (cleaner_payout_request_service.go) — total net earnings minus every
+	// non-failed payout, so a "paid" payout stays subtracted permanently
+	// instead of the balance bouncing back up once it's no longer
+	// "pending". See that function's comment for the full explanation of
+	// why calculateCleanNetBalance's booking_ids-based exclusion can't be
+	// used here.
+	available, err := GetCleanerAvailableForWithdrawal(cleanerID)
 	if err != nil {
 		return nil, err
 	}
@@ -94,10 +101,6 @@ func GetCleanerWalletSummary(cleanerID uuid.UUID) (map[string]interface{}, error
 	pendingPayouts, err := calculatePendingPayoutBalance(cleanerID)
 	if err != nil {
 		return nil, err
-	}
-	available -= pendingPayouts
-	if available < 0 {
-		available = 0
 	}
 
 	pending, err := calculateCleanNetBalance(cleanerID, []string{"COMPLETED", "REVIEWED"}, "held", false)

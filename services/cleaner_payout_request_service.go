@@ -40,23 +40,47 @@ func maskAccountNumber(acc string) string {
 // cleaner-requested withdrawal has booking_ids = "[]" (it's a direct wallet
 // debit, not tied to specific jobs), so it never matches that exclusion —
 // which is exactly why it needs a separate, explicit subtraction here.
+// GetCleanerAvailableForWithdrawal computes what a cleaner can actually
+// withdraw right now: total net earnings from completed/reviewed bookings,
+// minus every payout that isn't "failed" — pending/processing/held payouts
+// are reserved (already spoken for, not yet sent), and "paid" payouts are
+// gone for good. Both cases must reduce availability, and — critically —
+// "paid" must reduce it PERMANENTLY, not just until release.
+//
+// This intentionally does NOT rely on calculateCleanNetBalance's
+// booking_ids-based exclusion (excludePaidPayouts=true): that exclusion
+// only works for "system" payouts, which snapshot real booking IDs.
+// Cleaner-initiated withdrawal requests (source="cleaner_request") store
+// booking_ids as "[]" — a withdrawal is a lump-sum debit against the
+// wallet, not tied to specific jobs — so JSON_CONTAINS can never match
+// them, and that exclusion silently did nothing for them. The practical
+// effect was the exact bug reported: releasing a cleaner-requested payout
+// (marking it "paid") caused it to no longer count as "reserved" without
+// ever having been excluded from the base total either, so the balance
+// available for a NEW withdrawal request bounced back up to include money
+// that had already been sent — a real double-payout risk with real money.
+//
+// The fix: compute total net earnings with NO exclusion, then subtract
+// every non-failed payout's net_amount as a flat ledger total. This works
+// identically for both payout sources and is correct once and for all
+// regardless of whether a payout tracks specific booking IDs.
 func GetCleanerAvailableForWithdrawal(cleanerID uuid.UUID) (int64, error) {
-	base, err := calculateCleanNetBalance(cleanerID, []string{"COMPLETED", "REVIEWED"}, "captured", true)
+	totalNetEarned, err := calculateCleanNetBalance(cleanerID, []string{"COMPLETED", "REVIEWED"}, "captured", false)
 	if err != nil {
 		return 0, err
 	}
 
-	var reserved sql.NullInt64
-	if err := database.DB.Table("payouts").
+	var totalPayouts sql.NullInt64
+	if err := database.DB.Model(&models.Payout{}).
 		Select("SUM(net_amount) as total").
-		Where("cleaner_id = ? AND source = ? AND status IN ? AND deleted_at IS NULL", cleanerID, "cleaner_request", selfRequestedStatuses).
-		Scan(&reserved).Error; err != nil {
+		Where("cleaner_id = ? AND status != ? AND deleted_at IS NULL", cleanerID, "failed").
+		Scan(&totalPayouts).Error; err != nil {
 		return 0, err
 	}
 
-	available := base
-	if reserved.Valid {
-		available -= reserved.Int64
+	available := totalNetEarned
+	if totalPayouts.Valid {
+		available -= totalPayouts.Int64
 	}
 	if available < 0 {
 		available = 0
@@ -220,9 +244,29 @@ func RequestCleanerPayout(cleanerID uuid.UUID, amount int64) (*dto.RequestPayout
 			return errors.New("you already have a withdrawal request being processed")
 		}
 
-		base, err := calculateCleanNetBalance(cleanerID, []string{"COMPLETED", "REVIEWED"}, "captured", true)
+		// Same ledger calculation as GetCleanerAvailableForWithdrawal (see
+		// that function's comment for why this can't rely on
+		// calculateCleanNetBalance's excludePaidPayouts flag) — done here
+		// against `tx`, inside the same locked transaction as the pending-
+		// request check above, so a concurrent request can't race past
+		// this balance check against stale data.
+		totalNetEarned, err := calculateCleanNetBalance(cleanerID, []string{"COMPLETED", "REVIEWED"}, "captured", false)
 		if err != nil {
 			return err
+		}
+		var totalPayouts sql.NullInt64
+		if err := tx.Model(&models.Payout{}).
+			Select("SUM(net_amount) as total").
+			Where("cleaner_id = ? AND status != ? AND deleted_at IS NULL", cleanerID, "failed").
+			Scan(&totalPayouts).Error; err != nil {
+			return err
+		}
+		base := totalNetEarned
+		if totalPayouts.Valid {
+			base -= totalPayouts.Int64
+		}
+		if base < 0 {
+			base = 0
 		}
 		if amount > base {
 			return errors.New("requested amount exceeds your available balance")

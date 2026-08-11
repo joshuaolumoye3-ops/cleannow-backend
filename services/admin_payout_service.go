@@ -32,7 +32,7 @@ type payoutListRow struct {
 	PeriodStart      time.Time
 	PeriodEnd        time.Time
 	PaidAt           *time.Time
-	CreatedAt   time.Time
+	CreatedAt        time.Time
 }
 
 type payoutBookingSummary struct {
@@ -105,19 +105,19 @@ func ListAdminPayouts(status, cleanerID, dateFrom, dateTo string, page, limit in
 			return nil, nil, err
 		}
 		items = append(items, map[string]interface{}{
-			"id":                  row.ID,
-			"cleaner_name":        row.CleanerName,
-			"amount":              row.Amount,
-			"net_amount":          row.NetAmount,
-			"status":              row.Status,
-			"source":              row.Source,
-			"provider":            row.Provider,
-			"stripe_transfer_id":  row.StripeTransferID,
-			"booking_count":       len(bookingIDs),
-			"period_start":        row.PeriodStart,
-			"period_end":          row.PeriodEnd,
-			"paid_at":             row.PaidAt,
-			"created_at":          row.CreatedAt,
+			"id":                 row.ID,
+			"cleaner_name":       row.CleanerName,
+			"amount":             row.Amount,
+			"net_amount":         row.NetAmount,
+			"status":             row.Status,
+			"source":             row.Source,
+			"provider":           row.Provider,
+			"stripe_transfer_id": row.StripeTransferID,
+			"booking_count":      len(bookingIDs),
+			"period_start":       row.PeriodStart,
+			"period_end":         row.PeriodEnd,
+			"paid_at":            row.PaidAt,
+			"created_at":         row.CreatedAt,
 		})
 	}
 
