@@ -96,6 +96,12 @@ func GetCleanerWalletSummary(cleanerID uuid.UUID) (map[string]interface{}, error
 		return nil, err
 	}
 
+	pendingPayouts, err := calculatePendingPayoutBalance(cleanerID)
+	if err != nil {
+		return nil, err
+	}
+	pending += pendingPayouts
+
 	inProgress, err := calculateCleanNetBalance(cleanerID, []string{"IN_PROGRESS"}, "", false)
 	if err != nil {
 		return nil, err
@@ -298,6 +304,20 @@ func calculateTotalGrossCompleted(cleanerID uuid.UUID) (int64, error) {
 		return 0, nil
 	}
 	return gross.Int64, nil
+}
+
+func calculatePendingPayoutBalance(cleanerID uuid.UUID) (int64, error) {
+	var pending sql.NullInt64
+	if err := database.DB.Model(&models.Payout{}).
+		Select("SUM(net_amount) as total").
+		Where("cleaner_id = ? AND source = ? AND status IN ? AND deleted_at IS NULL", cleanerID, "cleaner_request", []string{"pending", "processing"}).
+		Scan(&pending).Error; err != nil {
+		return 0, err
+	}
+	if pending.Valid {
+		return pending.Int64, nil
+	}
+	return 0, nil
 }
 
 func buildEarningTransactions(cleanerID string, db *gorm.DB) ([]WalletTransactionDTO, error) {
