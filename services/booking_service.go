@@ -154,51 +154,8 @@ func normalizeBookingExtras(extras []dto.BookingExtraRequest) []dto.BookingExtra
 //   - max_advance_days: the scheduled date cannot be further out than this
 //     many days from today, checked regardless of same-day status.
 func validateBookingSchedule(scheduledDate time.Time, scheduledTime string, settings *models.PlatformSettings) error {
-	// Debug: raw inputs and resolved timezone info
-	log.Printf("[booking][debug] validateBookingSchedule called - scheduledDate=%v scheduledTime=%q settings.timezone=%q AllowSameDay=%v MinLeadTimeHours=%d MaxAdvanceDays=%d",
-		scheduledDate, scheduledTime, func() string {
-			if settings != nil {
-				return settings.Timezone
-			}
-			return "<nil>"
-		}(), func() bool {
-			if settings != nil {
-				return settings.AllowSameDay
-			}
-			return false
-		}(), func() int {
-			if settings != nil {
-				return settings.MinLeadTimeHours
-			}
-			return 0
-		}(), func() int {
-			if settings != nil {
-				return settings.MaxAdvanceDays
-			}
-			return 0
-		}())
-
 	timeOfDay, err := time.Parse("15:04", strings.TrimSpace(scheduledTime))
 	if err != nil {
-		businessLocation := businessLocationFor(settings)
-		now := time.Now().In(businessLocation)
-		log.Printf("[booking][debug] validation error: scheduled_time parse failed - scheduledDate=%v scheduledTime=%q businessLocation=%s now=%s now_unix=%d scheduledAt=<invalid> settings.timezone=%q AllowSameDay=%v MinLeadTimeHours=%d - error=%v",
-			scheduledDate, scheduledTime, businessLocation.String(), now.String(), now.Unix(), func() string {
-				if settings != nil {
-					return settings.Timezone
-				}
-				return "<nil>"
-			}(), func() bool {
-				if settings != nil {
-					return settings.AllowSameDay
-				}
-				return false
-			}(), func() int {
-				if settings != nil {
-					return settings.MinLeadTimeHours
-				}
-				return 0
-			}(), err)
 		return errors.New("scheduled_time must be in HH:MM format")
 	}
 
@@ -210,23 +167,6 @@ func validateBookingSchedule(scheduledDate time.Time, scheduledTime string, sett
 	)
 
 	if scheduledAt.Before(now) {
-		log.Printf("[booking][debug] validation error: scheduled_at before now - scheduledDate=%v scheduledTime=%q businessLocation=%s now=%s now_unix=%d scheduledAt=%s scheduledAt_unix=%d settings.timezone=%q AllowSameDay=%v MinLeadTimeHours=%d",
-			scheduledDate, scheduledTime, businessLocation.String(), now.String(), now.Unix(), scheduledAt.String(), scheduledAt.Unix(), func() string {
-				if settings != nil {
-					return settings.Timezone
-				}
-				return "<nil>"
-			}(), func() bool {
-				if settings != nil {
-					return settings.AllowSameDay
-				}
-				return false
-			}(), func() int {
-				if settings != nil {
-					return settings.MinLeadTimeHours
-				}
-				return 0
-			}())
 		return errors.New("scheduled_date/scheduled_time cannot be in the past")
 	}
 
@@ -234,25 +174,11 @@ func validateBookingSchedule(scheduledDate time.Time, scheduledTime string, sett
 
 	if isSameDay {
 		if !settings.AllowSameDay {
-			log.Printf("[booking][debug] validation error: same-day not allowed - scheduledDate=%v scheduledTime=%q businessLocation=%s now=%s now_unix=%d scheduledAt=%s scheduledAt_unix=%d settings.timezone=%q AllowSameDay=%v MinLeadTimeHours=%d",
-				scheduledDate, scheduledTime, businessLocation.String(), now.String(), now.Unix(), scheduledAt.String(), scheduledAt.Unix(), func() string {
-					if settings != nil {
-						return settings.Timezone
-					}
-					return "<nil>"
-				}(), settings.AllowSameDay, settings.MinLeadTimeHours)
 			return errors.New("same-day bookings are not currently available; please choose a later date")
 		}
 		if settings.MinLeadTimeHours > 0 {
 			minAllowed := now.Add(time.Duration(settings.MinLeadTimeHours) * time.Hour)
 			if scheduledAt.Before(minAllowed) {
-				log.Printf("[booking][debug] validation error: min lead time not satisfied - scheduledDate=%v scheduledTime=%q businessLocation=%s now=%s now_unix=%d scheduledAt=%s scheduledAt_unix=%d minAllowed=%s minAllowed_unix=%d settings.timezone=%q AllowSameDay=%v MinLeadTimeHours=%d",
-					scheduledDate, scheduledTime, businessLocation.String(), now.String(), now.Unix(), scheduledAt.String(), scheduledAt.Unix(), minAllowed.String(), minAllowed.Unix(), func() string {
-						if settings != nil {
-							return settings.Timezone
-						}
-						return "<nil>"
-					}(), settings.AllowSameDay, settings.MinLeadTimeHours)
 				return fmt.Errorf("same-day bookings must be scheduled at least %d hour(s) from now", settings.MinLeadTimeHours)
 			}
 		}
@@ -264,13 +190,6 @@ func validateBookingSchedule(scheduledDate time.Time, scheduledTime string, sett
 		maxAllowedDate := now.AddDate(0, 0, settings.MaxAdvanceDays)
 		maxAllowedDate = time.Date(maxAllowedDate.Year(), maxAllowedDate.Month(), maxAllowedDate.Day(), 23, 59, 59, 0, now.Location())
 		if scheduledAt.After(maxAllowedDate) {
-			log.Printf("[booking][debug] validation error: beyond max advance days - scheduledDate=%v scheduledTime=%q businessLocation=%s now=%s now_unix=%d scheduledAt=%s scheduledAt_unix=%d maxAllowedDate=%s settings.timezone=%q MaxAdvanceDays=%d",
-				scheduledDate, scheduledTime, businessLocation.String(), now.String(), now.Unix(), scheduledAt.String(), scheduledAt.Unix(), maxAllowedDate.String(), func() string {
-					if settings != nil {
-						return settings.Timezone
-					}
-					return "<nil>"
-				}(), settings.MaxAdvanceDays)
 			return fmt.Errorf("bookings cannot be scheduled more than %d day(s) in advance", settings.MaxAdvanceDays)
 		}
 	}
@@ -313,28 +232,6 @@ func CreateBooking(clientID uuid.UUID, req dto.CreateBookingRequest) (*dto.Creat
 	if err != nil {
 		return nil, fmt.Errorf("loading platform settings: %w", err)
 	}
-	log.Printf("[booking][debug] CreateBooking loaded platform settings: timezone=%q AllowSameDay=%v MinLeadTimeHours=%d MaxAdvanceDays=%d",
-		func() string {
-			if settings != nil {
-				return settings.Timezone
-			}
-			return "<nil>"
-		}(), func() bool {
-			if settings != nil {
-				return settings.AllowSameDay
-			}
-			return false
-		}(), func() int {
-			if settings != nil {
-				return settings.MinLeadTimeHours
-			}
-			return 0
-		}(), func() int {
-			if settings != nil {
-				return settings.MaxAdvanceDays
-			}
-			return 0
-		}())
 	if err := validateBookingSchedule(scheduledDate, req.ScheduledTime, settings); err != nil {
 		return nil, err
 	}
