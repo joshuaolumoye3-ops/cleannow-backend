@@ -167,7 +167,7 @@ func UpdatePlatformSettings(req PlatformSettingsUpdateRequest) (*models.Platform
 	}
 	if req.Timezone != nil {
 		if _, err := time.LoadLocation(*req.Timezone); err != nil {
-			return fmt.Errorf("invalid timezone %q: %w", *req.Timezone, err)
+			return nil, fmt.Errorf("invalid timezone %q: %w", *req.Timezone, err)
 		}
 		updates["timezone"] = *req.Timezone
 	}
