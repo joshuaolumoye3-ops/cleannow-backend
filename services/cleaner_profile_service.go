@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"time"
 
 	"github.com/cleaners/cleannow-backend/database"
 	"github.com/cleaners/cleannow-backend/dto"
@@ -115,6 +116,22 @@ func GetOwnProfile(cleanerID uuid.UUID) (map[string]interface{}, error) {
 		return nil, err
 	}
 
+	// These are derived from the source tables so the profile cannot become
+	// stale when a booking is completed by a different workflow (for example,
+	// client approval or an admin status change).
+	totalJobsCompleted, responseRate, err := calculateCleanerMetrics(db, cleanerID)
+	if err != nil {
+		return nil, err
+	}
+	profile.TotalJobsCompleted = totalJobsCompleted
+	profile.ResponseRate = responseRate
+	if profile.ID != uuid.Nil {
+		if err := db.Model(&models.CleanerProfile{}).Where("user_id = ?", cleanerID).
+			Updates(map[string]interface{}{"total_jobs_completed": totalJobsCompleted, "response_rate": responseRate}).Error; err != nil {
+			return nil, err
+		}
+	}
+
 	// Services offered (join CleanerService -> Service)
 	var servicesList []struct {
 		ID        uuid.UUID
@@ -191,6 +208,52 @@ func GetOwnProfile(cleanerID uuid.UUID) (map[string]interface{}, error) {
 	}
 
 	return out, nil
+}
+
+// calculateCleanerMetrics derives cleaner statistics from their authoritative
+// records. Response rate means invitations answered before expiry: accepted
+// and declined are responses, expired invitations are non-responses, and
+// still-pending invitations are not included until they expire. An
+// expired_superseded invitation is excluded because the offer was withdrawn
+// when another cleaner claimed the booking.
+func calculateCleanerMetrics(db *gorm.DB, cleanerID uuid.UUID) (int, float64, error) {
+	var completed int64
+	if err := db.Model(&models.Booking{}).
+		Where("cleaner_id = ? AND status IN ?", cleanerID, []string{"COMPLETED", "REVIEWED"}).
+		Count(&completed).Error; err != nil {
+		return 0, 0, err
+	}
+
+	now := time.Now()
+	eligible := db.Model(&models.BookingNotification{}).
+		Where("cleaner_id = ? AND (status IN ? OR (status = ? AND expires_at <= ?))",
+			cleanerID, []string{"accepted", "declined", "expired"}, "sent", now)
+	var eligibleCount int64
+	if err := eligible.Count(&eligibleCount).Error; err != nil {
+		return 0, 0, err
+	}
+
+	var respondedCount int64
+	if err := db.Model(&models.BookingNotification{}).
+		Where("cleaner_id = ? AND status IN ?", cleanerID, []string{"accepted", "declined"}).
+		Count(&respondedCount).Error; err != nil {
+		return 0, 0, err
+	}
+
+	rate := 0.0
+	if eligibleCount > 0 {
+		rate = float64(respondedCount) / float64(eligibleCount)
+	}
+	return int(completed), rate, nil
+}
+
+func syncCleanerMetricsTx(tx *gorm.DB, cleanerID uuid.UUID) error {
+	completed, responseRate, err := calculateCleanerMetrics(tx, cleanerID)
+	if err != nil {
+		return err
+	}
+	return tx.Model(&models.CleanerProfile{}).Where("user_id = ?", cleanerID).
+		Updates(map[string]interface{}{"total_jobs_completed": completed, "response_rate": responseRate}).Error
 }
 
 // UpdateProfile updates allowed profile fields. fullName and phone update the users table; others update cleaner_profile.

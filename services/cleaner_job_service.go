@@ -1428,29 +1428,8 @@ func updateCleanerResponseRateTx(tx *gorm.DB, cleanerID uuid.UUID, accepted bool
 		}
 	}
 
-	var totalResponses int64
-	if err := tx.Model(&models.BookingNotification{}).
-		Where("cleaner_id = ? AND status IN ?", cleanerID, []string{"accepted", "declined"}).Count(&totalResponses).Error; err != nil {
-		return err
-	}
-
-	previousTotal := totalResponses - 1
-	if previousTotal < 0 {
-		previousTotal = 0
-	}
-	numerator := profile.ResponseRate * float64(previousTotal)
-	if accepted {
-		numerator += 1
-	}
-	newRate := 0.0
-	if previousTotal+1 > 0 {
-		newRate = numerator / float64(previousTotal+1)
-	}
-
-	if err := tx.Model(&models.CleanerProfile{}).Where("user_id = ?", cleanerID).
-		Update("response_rate", newRate).Error; err != nil {
-		return err
-	}
-
-	return nil
+	// Recompute from all notifications instead of incrementally using the
+	// previous aggregate. This includes expired unanswered invitations and is
+	// safe when accept/decline requests arrive concurrently.
+	return syncCleanerMetricsTx(tx, cleanerID)
 }

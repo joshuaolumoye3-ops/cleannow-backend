@@ -1356,6 +1356,9 @@ func ReviewBooking(clientID, bookingID uuid.UUID, req dto.ReviewBookingRequest) 
 		if err := TransitionBookingStatus(tx, booking, nextStatus, "booking reviewed", "client"); err != nil {
 			return err
 		}
+		if err := syncCleanerMetricsTx(tx, cleanerID); err != nil {
+			return fmt.Errorf("syncing cleaner metrics: %w", err)
+		}
 
 		// Recompute this cleaner's average rating from every review they've
 		// ever received — the field several other systems already depend
@@ -1607,6 +1610,11 @@ func ApproveBookingCompletion(clientID, bookingID uuid.UUID) error {
 
 		if err := TransitionBookingStatus(tx, &booking, string(dto.BookingStatusReviewed), "client approved completed work", "client"); err != nil {
 			return err
+		}
+		if booking.CleanerID != nil {
+			if err := syncCleanerMetricsTx(tx, *booking.CleanerID); err != nil {
+				return fmt.Errorf("syncing cleaner metrics: %w", err)
+			}
 		}
 
 		return nil
