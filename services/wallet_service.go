@@ -91,15 +91,20 @@ func GetCleanerWalletSummary(cleanerID uuid.UUID) (map[string]interface{}, error
 		return nil, err
 	}
 
+	pendingPayouts, err := calculatePendingPayoutBalance(cleanerID)
+	if err != nil {
+		return nil, err
+	}
+	available -= pendingPayouts
+	if available < 0 {
+		available = 0
+	}
+
 	pending, err := calculateCleanNetBalance(cleanerID, []string{"COMPLETED", "REVIEWED"}, "held", false)
 	if err != nil {
 		return nil, err
 	}
 
-	pendingPayouts, err := calculatePendingPayoutBalance(cleanerID)
-	if err != nil {
-		return nil, err
-	}
 	pending += pendingPayouts
 
 	inProgress, err := calculateCleanNetBalance(cleanerID, []string{"IN_PROGRESS"}, "", false)
