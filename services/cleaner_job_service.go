@@ -720,6 +720,8 @@ func GetCleanerJobDetail(bookingID string, cleanerID uuid.UUID) (map[string]inte
 		"photos":              photos,
 		"checklist":           checklist,
 		"arrival_timestamp":   booking.ArrivedAt,
+		"start_timestamp":     booking.ArrivedAt,
+		"end_timestamp":       booking.EndedAt,
 		"total_price":         booking.TotalPrice,
 		"estimated_earnings":  estimatedEarnings,
 		"what_you_get":        whatYouGet,
@@ -1091,6 +1093,14 @@ func CompleteJob(bookingID string, cleanerID uuid.UUID, tasks []ChecklistTaskUpd
 
 	if allDone {
 		err = database.DB.Transaction(func(tx *gorm.DB) error {
+			// The end time is server authoritative. Reassign it on every
+			// successful resubmission so a client dispute produces the actual
+			// duration of the final accepted pass.
+			now := time.Now()
+			booking.EndedAt = &now
+			if err := tx.Save(booking).Error; err != nil {
+				return err
+			}
 			reason := "cleaner marked all tasks completed; awaiting client review"
 			if wasDisputed {
 				reason = "cleaner resolved flagged tasks; awaiting client re-review"

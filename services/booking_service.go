@@ -239,8 +239,15 @@ func CreateBooking(clientID uuid.UUID, req dto.CreateBookingRequest) (*dto.Creat
 		return nil, errors.New("recurring bookings are not currently available")
 	}
 
+	// Express is automatic for eligible same-day bookings. Future bookings
+	// cannot opt into it, even if a client tampers with the request payload.
+	isSameDay := scheduledDate.Format("2006-01-02") == time.Now().Format("2006-01-02")
+	isExpress := isSameDay && settings.ExpressJobSurcharge
+	if req.IsExpress && !isSameDay {
+		return nil, errors.New("express service is only available for same-day bookings")
+	}
 	var expressSurcharge int64
-	if req.IsExpress {
+	if isExpress {
 		if !settings.ExpressJobSurcharge {
 			return nil, errors.New("express service is not currently available")
 		}
@@ -325,7 +332,7 @@ func CreateBooking(clientID uuid.UUID, req dto.CreateBookingRequest) (*dto.Creat
 		ExtrasTotal:      extrasTotal,
 		PromoDiscount:    0,
 		ExpressSurcharge: expressSurcharge,
-		IsExpress:        req.IsExpress,
+		IsExpress:        isExpress,
 		TotalPrice:       service.BasePrice + extrasTotal + expressSurcharge,
 	}
 
@@ -1469,10 +1476,12 @@ func GetBookingJobProgress(clientID, bookingID uuid.UUID) (*dto.BookingJobProgre
 	}
 
 	return &dto.BookingJobProgressResponse{
-		BookingID: booking.ID.String(),
-		Status:    booking.Status,
-		Checklist: checklist,
-		Photos:    photos,
+		BookingID:      booking.ID.String(),
+		Status:         booking.Status,
+		StartTimestamp: booking.ArrivedAt,
+		EndTimestamp:   booking.EndedAt,
+		Checklist:      checklist,
+		Photos:         photos,
 	}, nil
 }
 
@@ -1508,6 +1517,10 @@ func DisputeBookingTask(clientID, bookingID uuid.UUID, itemKey, reason string) (
 			return errors.New("task not found for this booking")
 		}
 
+		// A disputed booking is active again. Remove the previous completion
+		// boundary so every client/cleaner response reports a live duration
+		// until the cleaner successfully completes the corrected work.
+		booking.EndedAt = nil
 		if err := TransitionBookingStatus(tx, booking, string(dto.BookingStatusDisputed), "client flagged a task for review", "client"); err != nil {
 			return err
 		}

@@ -1,5 +1,7 @@
 package dto
 
+import "time"
+
 // Booking request and response DTOs.
 type CreateBookingRequest struct {
 	ServiceID     string                `json:"service_id" binding:"required"`
@@ -224,10 +226,12 @@ type JobProgressTask struct {
 }
 
 type BookingJobProgressResponse struct {
-	BookingID string             `json:"booking_id"`
-	Status    string             `json:"status"`
-	Checklist []JobProgressTask  `json:"checklist"`
-	Photos    []JobProgressPhoto `json:"photos"`
+	BookingID      string             `json:"booking_id"`
+	Status         string             `json:"status"`
+	StartTimestamp *time.Time         `json:"start_timestamp,omitempty"`
+	EndTimestamp   *time.Time         `json:"end_timestamp,omitempty"`
+	Checklist      []JobProgressTask  `json:"checklist"`
+	Photos         []JobProgressPhoto `json:"photos"`
 }
 
 // BookingConfigResponse is the client-facing subset of platform settings the
@@ -255,16 +259,16 @@ type BookingConfigResponse struct {
 // shown in the confirmation popup can never drift from what actually gets
 // charged when they confirm.
 type CancellationPreviewResponse struct {
-	WaiveFirstCancellation    bool  `json:"waive_first_cancellation"`
-	IsFirstCancellation       bool  `json:"is_first_cancellation"`
-	EarlyCancellationWindowH  int   `json:"early_cancellation_window_hours"`
-	EarlyCancellationFee      int64 `json:"early_cancellation_fee_amount"`
+	WaiveFirstCancellation   bool  `json:"waive_first_cancellation"`
+	IsFirstCancellation      bool  `json:"is_first_cancellation"`
+	EarlyCancellationWindowH int   `json:"early_cancellation_window_hours"`
+	EarlyCancellationFee     int64 `json:"early_cancellation_fee_amount"`
 	// FeeApplies / EstimatedFee reflect the actual outcome of cancelling
 	// this specific booking right now, factoring in first-cancellation
 	// waiver and how close the scheduled time is — use these two to decide
 	// what to show/charge; the four fields above are provided for
 	// building custom copy if needed.
-	FeeApplies   bool  `json:"fee_applies"`
-	EstimatedFee int64 `json:"estimated_fee"`
+	FeeApplies   bool   `json:"fee_applies"`
+	EstimatedFee int64  `json:"estimated_fee"`
 	Currency     string `json:"currency"`
 }
