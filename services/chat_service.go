@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"sort"
 	"strings"
 	"time"
 
@@ -476,36 +477,74 @@ func GetConversations(userID string, page, limit int, db *gorm.DB) ([]Conversati
 	// Find every booking this user is party to that has chat activity, most-recent first.
 	type bookingActivity struct {
 		BookingID     uuid.UUID
+		ClientID      uuid.UUID
+		CleanerID     *uuid.UUID
 		LastMessageAt time.Time
 	}
 
 	var activity []bookingActivity
 	err = db.Table("chat_messages").
-		Select("chat_messages.booking_id, MAX(chat_messages.created_at) as last_message_at").
+		Select("bookings.id as booking_id, bookings.client_id, bookings.cleaner_id, MAX(chat_messages.created_at) as last_message_at").
 		Joins("JOIN bookings ON bookings.id = chat_messages.booking_id").
 		Where("bookings.client_id = ? OR bookings.cleaner_id = ?", userUUID, userUUID).
-		Group("chat_messages.booking_id").
+		Group("bookings.id, bookings.client_id, bookings.cleaner_id").
 		Order("last_message_at DESC").
 		Scan(&activity).Error
 	if err != nil {
 		return nil, 0, false, err
 	}
 
-	total := int64(len(activity))
+	// Group conversation threads by counterpart user where possible.
+	conversationMap := make(map[string]bookingActivity)
+	for _, a := range activity {
+		conversationKey := a.BookingID.String()
+		if a.ClientID == userUUID && a.CleanerID != nil {
+			conversationKey = a.CleanerID.String()
+		} else if a.ClientID != userUUID {
+			conversationKey = a.ClientID.String()
+		}
+
+		existing, found := conversationMap[conversationKey]
+		if !found || a.LastMessageAt.After(existing.LastMessageAt) {
+			conversationMap[conversationKey] = a
+		}
+	}
+
+	if len(conversationMap) == 0 {
+		return []ConversationSummary{}, 0, false, nil
+	}
+
+	grouped := make([]bookingActivity, 0, len(conversationMap))
+	for _, a := range conversationMap {
+		grouped = append(grouped, a)
+	}
+
+	sort.Slice(grouped, func(i, j int) bool {
+		return grouped[i].LastMessageAt.After(grouped[j].LastMessageAt)
+	})
+
+	total := int64(len(grouped))
 	start := (page - 1) * limit
-	if start >= len(activity) {
+	if start >= len(grouped) {
 		return []ConversationSummary{}, total, false, nil
 	}
 	end := start + limit
-	hasMore := end < len(activity)
-	if end > len(activity) {
-		end = len(activity)
+	hasMore := end < len(grouped)
+	if end > len(grouped) {
+		end = len(grouped)
 	}
-	pageActivity := activity[start:end]
+	pageActivity := grouped[start:end]
 
 	summaries := make([]ConversationSummary, 0, len(pageActivity))
 	for _, a := range pageActivity {
-		summary, buildErr := buildConversationSummary(a.BookingID, userUUID, db)
+		otherUserID := uuid.Nil
+		if a.ClientID == userUUID && a.CleanerID != nil {
+			otherUserID = *a.CleanerID
+		} else if a.ClientID != userUUID {
+			otherUserID = a.ClientID
+		}
+
+		summary, buildErr := buildConversationSummaryForPair(a.BookingID, userUUID, otherUserID, db)
 		if buildErr != nil {
 			log.Printf("[chat] failed to build conversation summary for booking=%s: %v", a.BookingID, buildErr)
 			continue
@@ -514,6 +553,30 @@ func GetConversations(userID string, page, limit int, db *gorm.DB) ([]Conversati
 	}
 
 	return summaries, total, hasMore, nil
+}
+
+func buildConversationSummaryForPair(bookingID, userID, otherUserID uuid.UUID, db *gorm.DB) (*ConversationSummary, error) {
+	summary, err := buildConversationSummary(bookingID, userID, db)
+	if err != nil {
+		return nil, err
+	}
+
+	if otherUserID == uuid.Nil {
+		return summary, nil
+	}
+
+	var unreadCount int64
+	err = db.Table("chat_messages").
+		Joins("JOIN bookings ON bookings.id = chat_messages.booking_id").
+		Where("chat_messages.sender_id != ? AND chat_messages.is_read = ? AND ((bookings.client_id = ? AND bookings.cleaner_id = ?) OR (bookings.cleaner_id = ? AND bookings.client_id = ?))",
+			userID, false, userID, otherUserID, userID, otherUserID).
+		Count(&unreadCount).Error
+	if err != nil {
+		return nil, err
+	}
+
+	summary.UnreadCount = unreadCount
+	return summary, nil
 }
 
 func buildConversationSummary(bookingID, userID uuid.UUID, db *gorm.DB) (*ConversationSummary, error) {
