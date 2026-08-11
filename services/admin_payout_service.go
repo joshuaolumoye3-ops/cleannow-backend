@@ -485,3 +485,53 @@ func HoldAdminPayout(payoutID, reason, adminID string) error {
 
 	return nil
 }
+
+// UnholdAdminPayout moves a payout from `held` back to `pending` so it can be
+// released by an admin or the scheduler. This only updates the payout row and
+// clears the hold reason; it does NOT modify any cleaner balances.
+func UnholdAdminPayout(payoutID, adminID string) error {
+	pid, err := uuid.Parse(payoutID)
+	if err != nil {
+		return errors.New("invalid payout id")
+	}
+
+	tx := database.DB.Begin()
+	if tx.Error != nil {
+		return tx.Error
+	}
+
+	var payout models.Payout
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&payout, "id = ?", pid).Error; err != nil {
+		tx.Rollback()
+		return err
+	}
+	if payout.Status != "held" {
+		tx.Rollback()
+		return errors.New("only held payouts can be unheld")
+	}
+
+	payout.Status = "pending"
+	payout.HoldReason = nil
+	if err := tx.Save(&payout).Error; err != nil {
+		tx.Rollback()
+		return err
+	}
+
+	if err := tx.Commit().Error; err != nil {
+		return err
+	}
+
+	// Notify the cleaner that their payout has been unheld and is pending again
+	_ = DispatchNotification(DispatchParams{
+		UserID:    payout.CleanerID.String(),
+		EventType: models.EventPayoutProcessed,
+		Title:     "Payout pending",
+		Body:      "Your payout has been released from hold and is pending processing.",
+		Data: map[string]interface{}{
+			"payout_id": payout.ID,
+			"admin_id":  adminID,
+		},
+	}, nil)
+
+	return nil
+}

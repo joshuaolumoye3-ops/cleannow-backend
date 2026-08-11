@@ -120,3 +120,24 @@ func HoldAdminPayout(c *gin.Context) {
 
 	utils.Success(c, http.StatusOK, "payout held", nil)
 }
+
+func UnholdAdminPayout(c *gin.Context) {
+	payoutID := c.Param("id")
+	if _, err := uuid.Parse(payoutID); err != nil {
+		utils.BadRequest(c, "invalid payout id", nil)
+		return
+	}
+
+	adminID := controllers.GetCurrentUserID(c)
+	if adminID == "" {
+		utils.Unauthorized(c, "admin identity missing")
+		return
+	}
+
+	if err := services.UnholdAdminPayout(payoutID, adminID); err != nil {
+		utils.BadRequest(c, err.Error(), nil)
+		return
+	}
+
+	utils.Success(c, http.StatusOK, "payout unheld", nil)
+}
