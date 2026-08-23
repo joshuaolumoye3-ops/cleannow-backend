@@ -210,7 +210,10 @@ func startCheckoutSession(booking *models.Booking, user *models.User, profile *m
 		},
 	})
 	if err != nil {
+		log.Printf("[stripe] checkout session creation failed: %v", err)
+
 		database.DB.Model(payment).Update("status", PaymentStatusFailed)
+
 		return nil, fmt.Errorf("creating stripe checkout session: %w", err)
 	}
 
