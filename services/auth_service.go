@@ -59,6 +59,24 @@ func Register(input dto.RegisterInput) (*models.User, bool, error) {
 		return nil, false, fmt.Errorf("creating user: %w", err)
 	}
 
+	// Ensure role-specific profile rows exist so admin & other queries
+	// relying on joined tables see sensible defaults immediately after
+	// registration. These are non-fatal: registration proceeds even if
+	// profile creation/logging fails.
+	if user.Role == models.RoleCleaner {
+		cp := models.CleanerProfile{UserID: user.ID, Status: "draft"}
+		if err := database.DB.Create(&cp).Error; err != nil {
+			log.Printf("[auth] failed to create cleaner_profile for user=%s: %v", user.ID.String(), err)
+		}
+	} else if user.Role == models.RoleClient {
+		// create an empty client profile row so later flows (payments, onboarding)
+		// can rely on the existence of a ClientProfile record
+		clp := models.ClientProfile{UserID: user.ID}
+		if err := database.DB.Create(&clp).Error; err != nil {
+			log.Printf("[auth] failed to create client_profile for user=%s: %v", user.ID.String(), err)
+		}
+	}
+
 	// Send OTP for email verification
 	emailSent := true
 	if err := sendOTP(user, "email_verify"); err != nil {
