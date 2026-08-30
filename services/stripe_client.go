@@ -330,6 +330,7 @@ func CreateStripeConnectedAccount(email, country string) (string, error) {
 	form.Set("country", strings.ToUpper(country))
 	form.Set("email", email)
 	form.Set("capabilities[transfers][requested]", "true")
+	form.Set("capabilities[card_payments][requested]", "true")
 
 	result, err := stripeDo(http.MethodPost, "/accounts", form)
 	if err != nil {
@@ -357,6 +358,7 @@ func CreateStripeCustomAccount(email, country string) (string, error) {
 	form.Set("country", strings.ToUpper(country))
 	form.Set("email", email)
 	form.Set("capabilities[transfers][requested]", "true")
+	form.Set("capabilities[card_payments][requested]", "true")
 	form.Set("business_type", "individual")
 
 	result, err := stripeDo(http.MethodPost, "/accounts", form)

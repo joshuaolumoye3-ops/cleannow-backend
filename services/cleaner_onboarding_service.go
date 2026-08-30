@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/cleaners/cleannow-backend/database"
@@ -353,6 +354,15 @@ func CheckOnboardingCompleteness(cleanerID string, db *gorm.DB) (bool, []string)
 }
 
 // SubmitCleanerForReview validates completeness and changes status to under_review.
+func cleanerProfileStatusAllowsSubmission(status string) bool {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "", "draft", "pending_review", "documents_incomplete":
+		return true
+	default:
+		return false
+	}
+}
+
 func SubmitCleanerForReview(userID uuid.UUID) error {
 	complete, missing := CheckOnboardingCompleteness(userID.String(), database.DB)
 	if !complete {
@@ -368,6 +378,9 @@ func SubmitCleanerForReview(userID uuid.UUID) error {
 	}
 	if profile.Status == "rejected" {
 		return fmt.Errorf("cannot resubmit - contact support")
+	}
+	if !cleanerProfileStatusAllowsSubmission(profile.Status) {
+		return fmt.Errorf("profile status %q does not allow submission", profile.Status)
 	}
 
 	return database.DB.Model(&profile).Update("status", "under_review").Error
@@ -417,7 +430,7 @@ func GetCleanerOnboardingStatus(userID uuid.UUID) (map[string]interface{}, error
 
 	// can_submit
 	complete, _ := CheckOnboardingCompleteness(userID.String(), database.DB)
-	canSubmit := complete && (profile.Status == "draft" || profile.Status == "documents_incomplete")
+	canSubmit := complete && cleanerProfileStatusAllowsSubmission(profile.Status)
 
 	return map[string]interface{}{
 		"status":           profile.Status,

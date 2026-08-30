@@ -27,7 +27,7 @@ type CleanerProfile struct {
 	WorkRadiusKM       float64        `gorm:"type:double;default:5" json:"work_radius_km"`
 	BaseLat            float64        `gorm:"type:double;index:idx_base_lat_lng" json:"base_lat"`
 	BaseLng            float64        `gorm:"type:double;index:idx_base_lat_lng" json:"base_lng"`
-	Status             string         `gorm:"type:varchar(50);default:'pending_review'" json:"status"`
+	Status             string         `gorm:"type:varchar(50);default:'draft'" json:"status"`
 	IsActive           bool           `gorm:"default:false" json:"is_active"`
 	CreatedAt          time.Time      `json:"created_at"`
 	UpdatedAt          time.Time      `json:"updated_at"`
