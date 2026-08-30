@@ -1,6 +1,0 @@
-./chat_upload.go
-./cloudinary_upload.go
-./file_upload.go
-./geo.go
-./hash.go
-./response.go

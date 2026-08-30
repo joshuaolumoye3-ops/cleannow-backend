@@ -1,1 +1,6 @@
 .env
+
+# Go
+.gocache/
+*.test
+coverage.out
