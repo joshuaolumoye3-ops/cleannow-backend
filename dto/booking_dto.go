@@ -98,13 +98,13 @@ type ReviewBookingRequest struct {
 }
 
 type BookingListItem struct {
-	ID            string `json:"id"`
-	ServiceName   string `json:"service_name"`
+	ID                 string  `json:"id"`
+	ServiceName        string  `json:"service_name"`
 	DeutschServiceName *string `json:"deutsch_service_name,omitempty"`
-	ScheduledDate string `json:"scheduled_date"`
-	ScheduledTime string `json:"scheduled_time"`
-	Status        string `json:"status"`
-	TotalPrice    int64  `json:"total_price"`
+	ScheduledDate      string  `json:"scheduled_date"`
+	ScheduledTime      string  `json:"scheduled_time"`
+	Status             string  `json:"status"`
+	TotalPrice         int64   `json:"total_price"`
 }
 
 type BookingCleanerSummary struct {
@@ -118,22 +118,22 @@ type BookingCleanerSummary struct {
 }
 
 type BookingDetailResponse struct {
-	ID            string                 `json:"id"`
-	Status        string                 `json:"status"`
-	ServiceName   string                 `json:"service_name"`
-	DeutschServiceName *string                `json:"deutsch_service_name,omitempty"`
-	DeutschServiceDescription *string         `json:"deutsch_service_description,omitempty"`
-	Address       AddressResponse        `json:"address"`
-	ScheduledDate string                 `json:"scheduled_date"`
-	ScheduledTime string                 `json:"scheduled_time"`
-	Frequency     string                 `json:"frequency"`
-	Notes         *string                `json:"notes,omitempty"`
-	BasePrice     int64                  `json:"base_price"`
-	ExtrasTotal   int64                  `json:"extras_total"`
-	PromoDiscount int64                  `json:"promo_discount"`
-	TotalPrice    int64                  `json:"total_price"`
-	Extras        []BookingExtraResponse `json:"extras"`
-	PaymentID     *string                `json:"payment_id,omitempty"`
+	ID                        string                 `json:"id"`
+	Status                    string                 `json:"status"`
+	ServiceName               string                 `json:"service_name"`
+	DeutschServiceName        *string                `json:"deutsch_service_name,omitempty"`
+	DeutschServiceDescription *string                `json:"deutsch_service_description,omitempty"`
+	Address                   AddressResponse        `json:"address"`
+	ScheduledDate             string                 `json:"scheduled_date"`
+	ScheduledTime             string                 `json:"scheduled_time"`
+	Frequency                 string                 `json:"frequency"`
+	Notes                     *string                `json:"notes,omitempty"`
+	BasePrice                 int64                  `json:"base_price"`
+	ExtrasTotal               int64                  `json:"extras_total"`
+	PromoDiscount             int64                  `json:"promo_discount"`
+	TotalPrice                int64                  `json:"total_price"`
+	Extras                    []BookingExtraResponse `json:"extras"`
+	PaymentID                 *string                `json:"payment_id,omitempty"`
 	// cleaner_id kept for backward compatibility — prefer `cleaner` going forward.
 	CleanerID *string `json:"cleaner_id,omitempty"`
 	// Always present once a cleaner is matched; nil (→ omitted) while unassigned.
@@ -141,12 +141,12 @@ type BookingDetailResponse struct {
 }
 
 type BookingExtraResponse struct {
-	ID             string `json:"id"`
-	ServiceExtraID string `json:"service_extra_id"`
-	Name           string `json:"name"`
+	ID               string  `json:"id"`
+	ServiceExtraID   string  `json:"service_extra_id"`
+	Name             string  `json:"name"`
 	DeutschExtraName *string `json:"deutsch_extra_name,omitempty"`
-	Quantity       int    `json:"quantity"`
-	PriceAtBooking int64  `json:"price_at_booking"`
+	Quantity         int     `json:"quantity"`
+	PriceAtBooking   int64   `json:"price_at_booking"`
 }
 
 // BookingExtraOptionItem represents one line in the "extras catalog" for a

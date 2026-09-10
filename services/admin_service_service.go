@@ -209,9 +209,6 @@ func UpdateAdminService(serviceID string, req ServiceUpdateParams) (map[string]i
 		updates["description"] = req.Description
 	}
 	if req.DeutschName != nil {
-		updates["deutsch_extra_name"] = req.DeutschName
-	}
-	if req.DeutschName != nil {
 		updates["deutsch_service_name"] = req.DeutschName
 	}
 	if req.DeutschDesc != nil {
@@ -239,6 +236,8 @@ func UpdateAdminService(serviceID string, req ServiceUpdateParams) (map[string]i
 			"id":            service.ID,
 			"name":          service.Name,
 			"description":   service.Description,
+			"deutsch_service_name": service.DeutschServiceName,
+			"deutsch_description": service.DeutschDescription,
 			"base_price":    service.BasePrice,
 			"icon_url":      service.IconURL,
 			"category":      service.Category,
@@ -482,6 +481,9 @@ func UpdateAdminExtra(extraID string, req ExtraUpdateParams) (map[string]interfa
 	if req.DisplayOrder != nil {
 		updates["display_order"] = *req.DisplayOrder
 	}
+	if req.DeutschName != nil {
+		updates["deutsch_extra_name"] = req.DeutschName
+	}
 
 	if len(updates) > 0 {
 		if err := database.DB.Model(&extra).Updates(updates).Error; err != nil {
@@ -500,6 +502,7 @@ func UpdateAdminExtra(extraID string, req ExtraUpdateParams) (map[string]interfa
 		"service_id":    extra.ServiceID,
 		"service_name":  service.Name,
 		"name":          extra.Name,
+		"deutsch_extra_name": extra.DeutschExtraName,
 		"description":   extra.Description,
 		"price":         extra.Price,
 		"is_active":     extra.IsActive,

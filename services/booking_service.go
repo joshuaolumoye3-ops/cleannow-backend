@@ -683,13 +683,13 @@ func ListBookings(clientID uuid.UUID, statusFilter string, page, limit int) (*dt
 	for _, booking := range bookings {
 		serviceName, deutschName, _, _ := getServiceName(booking.ServiceID)
 		items = append(items, dto.BookingListItem{
-			ID:            booking.ID.String(),
-			ServiceName:   serviceName,
+			ID:                 booking.ID.String(),
+			ServiceName:        serviceName,
 			DeutschServiceName: deutschName,
-			ScheduledDate: booking.ScheduledDate.Format("2006-01-02"),
-			ScheduledTime: booking.ScheduledTime,
-			Status:        booking.Status,
-			TotalPrice:    booking.TotalPrice,
+			ScheduledDate:      booking.ScheduledDate.Format("2006-01-02"),
+			ScheduledTime:      booking.ScheduledTime,
+			Status:             booking.Status,
+			TotalPrice:         booking.TotalPrice,
 		})
 	}
 
@@ -757,10 +757,10 @@ func GetBookingDetail(clientID, bookingID uuid.UUID) (*dto.BookingDetailResponse
 	}
 
 	return &dto.BookingDetailResponse{
-		ID:          booking.ID.String(),
-		Status:      booking.Status,
-		ServiceName: serviceName,
-		DeutschServiceName: deutschName,
+		ID:                        booking.ID.String(),
+		Status:                    booking.Status,
+		ServiceName:               serviceName,
+		DeutschServiceName:        deutschName,
 		DeutschServiceDescription: deutschDesc,
 		Address: dto.AddressResponse{
 			ID:           address.ID.String(),
@@ -813,12 +813,12 @@ func getBookingExtraResponses(bookingID uuid.UUID) ([]dto.BookingExtraResponse, 
 	result := make([]dto.BookingExtraResponse, 0, len(rows))
 	for _, row := range rows {
 		result = append(result, dto.BookingExtraResponse{
-			ID:             row.ID.String(),
-			ServiceExtraID: row.ServiceExtraID.String(),
-			Name:           row.Name,
+			ID:               row.ID.String(),
+			ServiceExtraID:   row.ServiceExtraID.String(),
+			Name:             row.Name,
 			DeutschExtraName: row.DeutschName,
-			Quantity:       row.Quantity,
-			PriceAtBooking: row.PriceAtBooking,
+			Quantity:         row.Quantity,
+			PriceAtBooking:   row.PriceAtBooking,
 		})
 	}
 	return result, nil

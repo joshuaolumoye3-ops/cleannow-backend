@@ -241,20 +241,20 @@ func GetAvailableJobs(cleanerID uuid.UUID, query AvailableJobsQuery) (map[string
 	}
 
 	type row struct {
-		BookingID       uuid.UUID
-		ServiceName     string
+		BookingID          uuid.UUID
+		ServiceName        string
 		DeutschServiceName *string
 		DeutschDescription *string
-		ServiceCategory *string
-		ScheduledDate   time.Time
-		ScheduledTime   string
-		City            string
-		State           string
-		TotalPrice      int64
-		AddressLat      float64
-		AddressLng      float64
-		ExpiresAt       sql.NullTime
-		Notes           *string
+		ServiceCategory    *string
+		ScheduledDate      time.Time
+		ScheduledTime      string
+		City               string
+		State              string
+		TotalPrice         int64
+		AddressLat         float64
+		AddressLng         float64
+		ExpiresAt          sql.NullTime
+		Notes              *string
 	}
 
 	var rows []row
@@ -346,17 +346,17 @@ func GetAvailableJobs(cleanerID uuid.UUID, query AvailableJobsQuery) (map[string
 			}
 		}
 		filtered = append(filtered, map[string]interface{}{
-			"booking_id":          r.BookingID,
-			"service_name":        r.ServiceName,
-			"deutsch_service_name": r.DeutschServiceName,
+			"booking_id":                  r.BookingID,
+			"service_name":                r.ServiceName,
+			"deutsch_service_name":        r.DeutschServiceName,
 			"deutsch_service_description": r.DeutschDescription,
-			"service_category":    r.ServiceCategory,
-			"scheduled_date":      r.ScheduledDate,
-			"scheduled_time":      r.ScheduledTime,
-			"approximate_area":    fmt.Sprintf("%s, %s", r.City, r.State),
-			"total_price":         r.TotalPrice,
-			"distance_km":         distance,
-			"time_remaining_secs": timeRemaining,
+			"service_category":            r.ServiceCategory,
+			"scheduled_date":              r.ScheduledDate,
+			"scheduled_time":              r.ScheduledTime,
+			"approximate_area":            fmt.Sprintf("%s, %s", r.City, r.State),
+			"total_price":                 r.TotalPrice,
+			"distance_km":                 distance,
+			"time_remaining_secs":         timeRemaining,
 			"expires_at": func() interface{} {
 				if r.ExpiresAt.Valid {
 					return r.ExpiresAt.Time
@@ -452,18 +452,18 @@ func GetAvailableJobDetail(bookingID string, cleanerID uuid.UUID) (map[string]in
 	whatYouGet := booking.TotalPrice - platformAmount
 	earnings := whatYouGet
 	return map[string]interface{}{
-		"booking_id":          booking.ID,
-		"service_name":        service.Name,
-		"deutsch_service_name": service.DeutschServiceName,
+		"booking_id":                  booking.ID,
+		"service_name":                service.Name,
+		"deutsch_service_name":        service.DeutschServiceName,
 		"deutsch_service_description": service.DeutschDescription,
-		"service_description": service.Description,
-		"scheduled_date":      booking.ScheduledDate,
-		"scheduled_time":      booking.ScheduledTime,
-		"status":              booking.Status,
-		"estimated_earnings":  earnings,
-		"what_you_get":        whatYouGet,
-		"platform_amount":     platformAmount,
-		"platform_percentage": int(math.Round(rate * 100)),
+		"service_description":         service.Description,
+		"scheduled_date":              booking.ScheduledDate,
+		"scheduled_time":              booking.ScheduledTime,
+		"status":                      booking.Status,
+		"estimated_earnings":          earnings,
+		"what_you_get":                whatYouGet,
+		"platform_amount":             platformAmount,
+		"platform_percentage":         int(math.Round(rate * 100)),
 		"address": map[string]interface{}{
 			"label":         address.Label,
 			"address_line1": address.AddressLine1,
@@ -1236,20 +1236,20 @@ func UpsertCleanerLocation(cleanerID uuid.UUID, lat, lng float64) error {
 
 func queryJobSummaries(cleanerID uuid.UUID, statuses []string, includeFullAddress bool) ([]map[string]interface{}, error) {
 	type row struct {
-		BookingID     uuid.UUID
-		ServiceName   string
+		BookingID          uuid.UUID
+		ServiceName        string
 		DeutschServiceName *string
 		DeutschDescription *string
-		Status        string
-		TotalPrice    int64
-		ScheduledDate time.Time
-		ScheduledTime string
-		City          string
-		State         string
-		AddressLine1  string
-		AddressLine2  string
-		PostalCode    string
-		Country       string
+		Status             string
+		TotalPrice         int64
+		ScheduledDate      time.Time
+		ScheduledTime      string
+		City               string
+		State              string
+		AddressLine1       string
+		AddressLine2       string
+		PostalCode         string
+		Country            string
 	}
 
 	query := database.DB.Table("bookings").Select(
@@ -1280,15 +1280,15 @@ func queryJobSummaries(cleanerID uuid.UUID, statuses []string, includeFullAddres
 		rate := GetCommissionRate(cleanerID.String(), nil)
 		earnings := int64(float64(r.TotalPrice) * (1 - rate))
 		result = append(result, map[string]interface{}{
-			"booking_id":     r.BookingID,
-			"service_name":   r.ServiceName,
-			"deutsch_service_name": r.DeutschServiceName,
+			"booking_id":                  r.BookingID,
+			"service_name":                r.ServiceName,
+			"deutsch_service_name":        r.DeutschServiceName,
 			"deutsch_service_description": r.DeutschDescription,
-			"status":         r.Status,
-			"scheduled_date": r.ScheduledDate,
-			"scheduled_time": r.ScheduledTime,
-			"address":        address,
-			"earnings":       earnings,
+			"status":                      r.Status,
+			"scheduled_date":              r.ScheduledDate,
+			"scheduled_time":              r.ScheduledTime,
+			"address":                     address,
+			"earnings":                    earnings,
 		})
 	}
 	return result, nil
@@ -1297,16 +1297,16 @@ func queryJobSummaries(cleanerID uuid.UUID, statuses []string, includeFullAddres
 func queryCompletedJobs(cleanerID uuid.UUID, page, limit int) ([]map[string]interface{}, int64, error) {
 	offset := (page - 1) * limit
 	type row struct {
-		BookingID     uuid.UUID
-		ServiceName   string
+		BookingID          uuid.UUID
+		ServiceName        string
 		DeutschServiceName *string
 		DeutschDescription *string
-		Status        string
-		TotalPrice    int64
-		ScheduledDate time.Time
-		ScheduledTime string
-		City          string
-		State         string
+		Status             string
+		TotalPrice         int64
+		ScheduledDate      time.Time
+		ScheduledTime      string
+		City               string
+		State              string
 	}
 
 	query := database.DB.Table("bookings").Select(
@@ -1332,13 +1332,13 @@ func queryCompletedJobs(cleanerID uuid.UUID, page, limit int) ([]map[string]inte
 		rate := GetCommissionRate(cleanerID.String(), nil)
 		earnings := int64(float64(r.TotalPrice) * (1 - rate))
 		result = append(result, map[string]interface{}{
-			"booking_id":     r.BookingID,
-			"service_name":   r.ServiceName,
-			"deutsch_service_name": r.DeutschServiceName,
+			"booking_id":                  r.BookingID,
+			"service_name":                r.ServiceName,
+			"deutsch_service_name":        r.DeutschServiceName,
 			"deutsch_service_description": r.DeutschDescription,
-			"status":         r.Status,
-			"scheduled_date": r.ScheduledDate,
-			"scheduled_time": r.ScheduledTime,
+			"status":                      r.Status,
+			"scheduled_date":              r.ScheduledDate,
+			"scheduled_time":              r.ScheduledTime,
 			"address": map[string]interface{}{
 				"city":  r.City,
 				"state": r.State,
@@ -1369,12 +1369,12 @@ func getBookingExtraSummaries(bookingID uuid.UUID) ([]map[string]interface{}, er
 	extras := make([]map[string]interface{}, 0, len(rows))
 	for _, r := range rows {
 		extras = append(extras, map[string]interface{}{
-			"id":               r.ID,
-			"service_extra_id": r.ServiceExtraID,
-			"name":             r.Name,
+			"id":                 r.ID,
+			"service_extra_id":   r.ServiceExtraID,
+			"name":               r.Name,
 			"deutsch_extra_name": r.DeutschName,
-			"quantity":         r.Quantity,
-			"price_at_booking": r.PriceAtBooking,
+			"quantity":           r.Quantity,
+			"price_at_booking":   r.PriceAtBooking,
 		})
 	}
 	return extras, nil

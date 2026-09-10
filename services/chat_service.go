@@ -45,12 +45,12 @@ type BookingTagInput struct {
 
 // BookingTagSnapshot is the denormalized tag rendered in a chat bubble.
 type BookingTagSnapshot struct {
-	BookingID     string `json:"booking_id"`
-	ServiceName   string `json:"service_name"`
+	BookingID          string  `json:"booking_id"`
+	ServiceName        string  `json:"service_name"`
 	DeutschServiceName *string `json:"deutsch_service_name,omitempty"`
-	ScheduledDate string `json:"scheduled_date"`
-	ScheduledTime string `json:"scheduled_time"`
-	Status        string `json:"status"`
+	ScheduledDate      string  `json:"scheduled_date"`
+	ScheduledTime      string  `json:"scheduled_time"`
+	Status             string  `json:"status"`
 }
 
 // ChatMessageResponse is the DTO returned to clients and WebSocket subscribers.
@@ -146,8 +146,8 @@ func BuildBookingTagSnapshot(bookingID string, db *gorm.DB) (*BookingTagSnapshot
 
 	var serviceName string
 	var deutschServiceName *string
-	_ = db.Table("services").Select("name, deutsch_service_name").Where("id = ?", booking.ServiceID).Scan(&struct{
-		Name string
+	_ = db.Table("services").Select("name, deutsch_service_name").Where("id = ?", booking.ServiceID).Scan(&struct {
+		Name    string
 		Deutsch *string `gorm:"column:deutsch_service_name"`
 	}{}).Error
 
@@ -159,12 +159,12 @@ func BuildBookingTagSnapshot(bookingID string, db *gorm.DB) (*BookingTagSnapshot
 	}
 
 	out := &BookingTagSnapshot{
-		BookingID:     booking.ID.String(),
-		ServiceName:   serviceName,
+		BookingID:          booking.ID.String(),
+		ServiceName:        serviceName,
 		DeutschServiceName: deutschServiceName,
-		ScheduledDate: booking.ScheduledDate.Format("2006-01-02"),
-		ScheduledTime: booking.ScheduledTime,
-		Status:        booking.Status,
+		ScheduledDate:      booking.ScheduledDate.Format("2006-01-02"),
+		ScheduledTime:      booking.ScheduledTime,
+		Status:             booking.Status,
 	}
 	// Attach deutsch name in a non-breaking way by adding it as an optional field in the JSON map via a small wrapper:
 	if deutschServiceName != nil && *deutschServiceName != "" {

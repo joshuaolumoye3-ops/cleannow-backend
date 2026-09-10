@@ -448,19 +448,19 @@ func buildEarningDetail(booking *models.Booking) (map[string]interface{}, error)
 		return nil, err
 	}
 	return map[string]interface{}{
-		"id":             booking.ID.String(),
-		"type":           "earning",
-		"service_name":   service.Name,
-		"deutsch_service_name": service.DeutschServiceName,
+		"id":                          booking.ID.String(),
+		"type":                        "earning",
+		"service_name":                service.Name,
+		"deutsch_service_name":        service.DeutschServiceName,
 		"deutsch_service_description": service.DeutschDescription,
-		"scheduled_date": booking.ScheduledDate,
-		"client_area":    address.City,
-		"extras":         extras,
-		"gross_amount":   gross,
-		"commission":     commission,
-		"net_amount":     net,
-		"status":         "captured",
-		"created_at":     booking.UpdatedAt,
+		"scheduled_date":              booking.ScheduledDate,
+		"client_area":                 address.City,
+		"extras":                      extras,
+		"gross_amount":                gross,
+		"commission":                  commission,
+		"net_amount":                  net,
+		"status":                      "captured",
+		"created_at":                  booking.UpdatedAt,
 	}, nil
 }
 
@@ -486,11 +486,11 @@ func buildPayoutDetail(payout *models.Payout) (map[string]interface{}, error) {
 			_ = database.DB.First(&service, "id = ?", booking.ServiceID).Error
 			_, _, net, _ := GetCleanerEarnings(booking.ID.String(), nil)
 			summaries = append(summaries, map[string]interface{}{
-				"booking_id":     booking.ID.String(),
-				"service_name":   service.Name,
+				"booking_id":           booking.ID.String(),
+				"service_name":         service.Name,
 				"deutsch_service_name": service.DeutschServiceName,
-				"scheduled_date": booking.ScheduledDate,
-				"net_amount":     net,
+				"scheduled_date":       booking.ScheduledDate,
+				"net_amount":           net,
 			})
 		}
 	}
