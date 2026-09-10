@@ -451,6 +451,8 @@ func buildEarningDetail(booking *models.Booking) (map[string]interface{}, error)
 		"id":             booking.ID.String(),
 		"type":           "earning",
 		"service_name":   service.Name,
+		"deutsch_service_name": service.DeutschServiceName,
+		"deutsch_service_description": service.DeutschDescription,
 		"scheduled_date": booking.ScheduledDate,
 		"client_area":    address.City,
 		"extras":         extras,
@@ -486,6 +488,7 @@ func buildPayoutDetail(payout *models.Payout) (map[string]interface{}, error) {
 			summaries = append(summaries, map[string]interface{}{
 				"booking_id":     booking.ID.String(),
 				"service_name":   service.Name,
+				"deutsch_service_name": service.DeutschServiceName,
 				"scheduled_date": booking.ScheduledDate,
 				"net_amount":     net,
 			})

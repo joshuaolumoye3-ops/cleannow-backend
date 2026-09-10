@@ -100,6 +100,7 @@ type ReviewBookingRequest struct {
 type BookingListItem struct {
 	ID            string `json:"id"`
 	ServiceName   string `json:"service_name"`
+	DeutschServiceName *string `json:"deutsch_service_name,omitempty"`
 	ScheduledDate string `json:"scheduled_date"`
 	ScheduledTime string `json:"scheduled_time"`
 	Status        string `json:"status"`
@@ -120,6 +121,8 @@ type BookingDetailResponse struct {
 	ID            string                 `json:"id"`
 	Status        string                 `json:"status"`
 	ServiceName   string                 `json:"service_name"`
+	DeutschServiceName *string                `json:"deutsch_service_name,omitempty"`
+	DeutschServiceDescription *string         `json:"deutsch_service_description,omitempty"`
 	Address       AddressResponse        `json:"address"`
 	ScheduledDate string                 `json:"scheduled_date"`
 	ScheduledTime string                 `json:"scheduled_time"`
@@ -141,6 +144,7 @@ type BookingExtraResponse struct {
 	ID             string `json:"id"`
 	ServiceExtraID string `json:"service_extra_id"`
 	Name           string `json:"name"`
+	DeutschExtraName *string `json:"deutsch_extra_name,omitempty"`
 	Quantity       int    `json:"quantity"`
 	PriceAtBooking int64  `json:"price_at_booking"`
 }

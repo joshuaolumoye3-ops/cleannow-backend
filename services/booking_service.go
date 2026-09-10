@@ -681,10 +681,11 @@ func ListBookings(clientID uuid.UUID, statusFilter string, page, limit int) (*dt
 
 	items := make([]dto.BookingListItem, 0, len(bookings))
 	for _, booking := range bookings {
-		serviceName, _ := getServiceName(booking.ServiceID)
+		serviceName, deutschName, _, _ := getServiceName(booking.ServiceID)
 		items = append(items, dto.BookingListItem{
 			ID:            booking.ID.String(),
 			ServiceName:   serviceName,
+			DeutschServiceName: deutschName,
 			ScheduledDate: booking.ScheduledDate.Format("2006-01-02"),
 			ScheduledTime: booking.ScheduledTime,
 			Status:        booking.Status,
@@ -704,12 +705,12 @@ func ListBookings(clientID uuid.UUID, statusFilter string, page, limit int) (*dt
 	}, nil
 }
 
-func getServiceName(serviceID uuid.UUID) (string, error) {
+func getServiceName(serviceID uuid.UUID) (string, *string, *string, error) {
 	var service models.Service
-	if err := database.DB.Select("name").First(&service, "id = ?", serviceID).Error; err != nil {
-		return "", err
+	if err := database.DB.Select("name, deutsch_service_name, deutsch_description").First(&service, "id = ?", serviceID).Error; err != nil {
+		return "", nil, nil, err
 	}
-	return service.Name, nil
+	return service.Name, service.DeutschServiceName, service.DeutschDescription, nil
 }
 
 func GetBookingDetail(clientID, bookingID uuid.UUID) (*dto.BookingDetailResponse, error) {
@@ -718,7 +719,7 @@ func GetBookingDetail(clientID, bookingID uuid.UUID) (*dto.BookingDetailResponse
 		return nil, err
 	}
 
-	serviceName, err := getServiceName(booking.ServiceID)
+	serviceName, deutschName, deutschDesc, err := getServiceName(booking.ServiceID)
 	if err != nil {
 		return nil, err
 	}
@@ -759,6 +760,8 @@ func GetBookingDetail(clientID, bookingID uuid.UUID) (*dto.BookingDetailResponse
 		ID:          booking.ID.String(),
 		Status:      booking.Status,
 		ServiceName: serviceName,
+		DeutschServiceName: deutschName,
+		DeutschServiceDescription: deutschDesc,
 		Address: dto.AddressResponse{
 			ID:           address.ID.String(),
 			Label:        address.Label,
@@ -794,12 +797,13 @@ func getBookingExtraResponses(bookingID uuid.UUID) ([]dto.BookingExtraResponse, 
 		ID             uuid.UUID
 		ServiceExtraID uuid.UUID
 		Name           string
+		DeutschName    *string
 		Quantity       int
 		PriceAtBooking int64
 	}
 
 	var rows []extraRow
-	if err := database.DB.Table("booking_extras").Select("booking_extras.id, booking_extras.service_extra_id, service_extras.name, booking_extras.quantity, booking_extras.price_at_booking").
+	if err := database.DB.Table("booking_extras").Select("booking_extras.id, booking_extras.service_extra_id, service_extras.name, service_extras.deutsch_extra_name as deutsch_name, booking_extras.quantity, booking_extras.price_at_booking").
 		Joins("JOIN service_extras ON service_extras.id = booking_extras.service_extra_id").
 		Where("booking_extras.booking_id = ?", bookingID).
 		Scan(&rows).Error; err != nil {
@@ -812,6 +816,7 @@ func getBookingExtraResponses(bookingID uuid.UUID) ([]dto.BookingExtraResponse, 
 			ID:             row.ID.String(),
 			ServiceExtraID: row.ServiceExtraID.String(),
 			Name:           row.Name,
+			DeutschExtraName: row.DeutschName,
 			Quantity:       row.Quantity,
 			PriceAtBooking: row.PriceAtBooking,
 		})

@@ -25,6 +25,8 @@ type adminServiceCreateRequest struct {
 	IconURL      *string `json:"icon_url"`
 	Category     *string `json:"category"`
 	DisplayOrder *int    `json:"display_order"`
+	DeutschName  *string `json:"deutsch_service_name"`
+	DeutschDesc  *string `json:"deutsch_description"`
 }
 
 type adminServiceUpdateRequest struct {
@@ -35,6 +37,8 @@ type adminServiceUpdateRequest struct {
 	Category     *string `json:"category"`
 	IsActive     *bool   `json:"is_active"`
 	DisplayOrder *int    `json:"display_order"`
+	DeutschName  *string `json:"deutsch_service_name"`
+	DeutschDesc  *string `json:"deutsch_description"`
 }
 
 type adminDeleteRequest struct {
@@ -55,6 +59,7 @@ type adminExtraCreateRequest struct {
 	Description  *string `json:"description"`
 	Price        int64   `json:"price" binding:"required,gte=0"`
 	DisplayOrder *int    `json:"display_order"`
+	DeutschName  *string `json:"deutsch_extra_name"`
 }
 
 type adminExtraUpdateRequest struct {
@@ -63,6 +68,7 @@ type adminExtraUpdateRequest struct {
 	Price        *int64  `json:"price" binding:"omitempty,gte=0"`
 	IsActive     *bool   `json:"is_active"`
 	DisplayOrder *int    `json:"display_order"`
+	DeutschName  *string `json:"deutsch_extra_name"`
 }
 
 func ListAdminServices(c *gin.Context) {
@@ -87,7 +93,7 @@ func CreateAdminService(c *gin.Context) {
 		return
 	}
 
-	item, err := services.CreateAdminService(req.Name, req.Description, req.BasePrice, req.IconURL, req.Category, req.DisplayOrder)
+	item, err := services.CreateAdminService(req.Name, req.Description, req.BasePrice, req.IconURL, req.Category, req.DisplayOrder, req.DeutschName, req.DeutschDesc)
 	if err != nil {
 		if err.Error() == "service name already exists" {
 			utils.Conflict(c, err.Error())
@@ -120,6 +126,8 @@ func UpdateAdminService(c *gin.Context) {
 		Category:     req.Category,
 		IsActive:     req.IsActive,
 		DisplayOrder: req.DisplayOrder,
+		DeutschName:  req.DeutschName,
+		DeutschDesc:  req.DeutschDesc,
 	}
 	item, err := services.UpdateAdminService(serviceID, updateParams)
 	if err != nil {
@@ -189,7 +197,7 @@ func CreateAdminExtra(c *gin.Context) {
 		return
 	}
 
-	item, err := services.CreateAdminExtra(req.ServiceID, req.Name, req.Description, req.Price, req.DisplayOrder)
+	item, err := services.CreateAdminExtra(req.ServiceID, req.Name, req.Description, req.Price, req.DisplayOrder, req.DeutschName)
 	if err != nil {
 		if err.Error() == "service not found" {
 			utils.NotFound(c, err.Error())
@@ -232,6 +240,7 @@ func UpdateAdminExtra(c *gin.Context) {
 		Price:        req.Price,
 		IsActive:     req.IsActive,
 		DisplayOrder: req.DisplayOrder,
+		DeutschName:  req.DeutschName,
 	}
 	item, err := services.UpdateAdminExtra(extraID, updateParams)
 	if err != nil {

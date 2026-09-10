@@ -243,6 +243,8 @@ func GetAvailableJobs(cleanerID uuid.UUID, query AvailableJobsQuery) (map[string
 	type row struct {
 		BookingID       uuid.UUID
 		ServiceName     string
+		DeutschServiceName *string
+		DeutschDescription *string
 		ServiceCategory *string
 		ScheduledDate   time.Time
 		ScheduledTime   string
@@ -257,7 +259,7 @@ func GetAvailableJobs(cleanerID uuid.UUID, query AvailableJobsQuery) (map[string
 
 	var rows []row
 	if err := database.DB.Table("booking_notifications").Select(
-		"booking_notifications.booking_id, services.name as service_name, services.category as service_category, bookings.scheduled_date, bookings.scheduled_time, addresses.city, addresses.state, bookings.total_price, addresses.lat as address_lat, addresses.lng as address_lng, booking_notifications.expires_at, bookings.notes",
+		"booking_notifications.booking_id, services.name as service_name, services.deutsch_service_name as deutsch_service_name, services.deutsch_description as deutsch_description, services.category as service_category, bookings.scheduled_date, bookings.scheduled_time, addresses.city, addresses.state, bookings.total_price, addresses.lat as address_lat, addresses.lng as address_lng, booking_notifications.expires_at, bookings.notes",
 	).Joins("JOIN bookings ON bookings.id = booking_notifications.booking_id").
 		Joins("JOIN services ON services.id = bookings.service_id").
 		Joins("JOIN addresses ON addresses.id = bookings.address_id").
@@ -269,9 +271,11 @@ func GetAvailableJobs(cleanerID uuid.UUID, query AvailableJobsQuery) (map[string
 
 	if len(rows) == 0 {
 		var fallbackRows []row
-		openStatuses := []string{"PENDING_PAYMENT", "PAYMENT_HELD", "MATCHING", "CONFIRMED", "NOTIFIED"}
+		// Do not include PENDING_PAYMENT here — only funded bookings should
+		// be visible to cleaners. PAYMENT_HELD and later remain available.
+		openStatuses := []string{"PAYMENT_HELD", "MATCHING", "CONFIRMED", "NOTIFIED"}
 		if err := database.DB.Table("bookings").Select(
-			"bookings.id as booking_id, services.name as service_name, services.category as service_category, bookings.scheduled_date, bookings.scheduled_time, addresses.city, addresses.state, bookings.total_price, addresses.lat as address_lat, addresses.lng as address_lng, NULL as expires_at, bookings.notes",
+			"bookings.id as booking_id, services.name as service_name, services.deutsch_service_name as deutsch_service_name, services.deutsch_description as deutsch_description, services.category as service_category, bookings.scheduled_date, bookings.scheduled_time, addresses.city, addresses.state, bookings.total_price, addresses.lat as address_lat, addresses.lng as address_lng, NULL as expires_at, bookings.notes",
 		).Joins("JOIN services ON services.id = bookings.service_id").
 			Joins("JOIN addresses ON addresses.id = bookings.address_id").
 			Where("bookings.cleaner_id IS NULL").
@@ -344,6 +348,8 @@ func GetAvailableJobs(cleanerID uuid.UUID, query AvailableJobsQuery) (map[string
 		filtered = append(filtered, map[string]interface{}{
 			"booking_id":          r.BookingID,
 			"service_name":        r.ServiceName,
+			"deutsch_service_name": r.DeutschServiceName,
+			"deutsch_service_description": r.DeutschDescription,
 			"service_category":    r.ServiceCategory,
 			"scheduled_date":      r.ScheduledDate,
 			"scheduled_time":      r.ScheduledTime,
@@ -404,7 +410,8 @@ func GetAvailableJobDetail(bookingID string, cleanerID uuid.UUID) (map[string]in
 	if errors.Is(notifErr, gorm.ErrRecordNotFound) {
 		// fallback: allow showing details when booking is still open and unassigned
 		var bcheck models.Booking
-		openStatuses := []string{"PENDING_PAYMENT", "PAYMENT_HELD", "MATCHING", "CONFIRMED", "NOTIFIED"}
+		// Exclude PENDING_PAYMENT so cleaners cannot view unpaid bookings.
+		openStatuses := []string{"PAYMENT_HELD", "MATCHING", "CONFIRMED", "NOTIFIED"}
 		if err := database.DB.First(&bcheck, "id = ? AND cleaner_id IS NULL AND status IN ?", bID, openStatuses).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return nil, ErrJobUnavailable
@@ -447,6 +454,8 @@ func GetAvailableJobDetail(bookingID string, cleanerID uuid.UUID) (map[string]in
 	return map[string]interface{}{
 		"booking_id":          booking.ID,
 		"service_name":        service.Name,
+		"deutsch_service_name": service.DeutschServiceName,
+		"deutsch_service_description": service.DeutschDescription,
 		"service_description": service.Description,
 		"scheduled_date":      booking.ScheduledDate,
 		"scheduled_time":      booking.ScheduledTime,
@@ -503,7 +512,8 @@ func AcceptJob(bookingID string, cleanerID uuid.UUID) (map[string]interface{}, e
 			}
 
 			// only allow claiming if unassigned and in an open status
-			openStatuses := []string{"PENDING_PAYMENT", "PAYMENT_HELD", "MATCHING", "CONFIRMED", "NOTIFIED"}
+			// do not allow claiming bookings that are only awaiting client payment
+			openStatuses := []string{"PAYMENT_HELD", "MATCHING", "CONFIRMED", "NOTIFIED"}
 			canClaim := booking.CleanerID == nil
 			statusOk := false
 			for _, s := range openStatuses {
@@ -1228,6 +1238,8 @@ func queryJobSummaries(cleanerID uuid.UUID, statuses []string, includeFullAddres
 	type row struct {
 		BookingID     uuid.UUID
 		ServiceName   string
+		DeutschServiceName *string
+		DeutschDescription *string
 		Status        string
 		TotalPrice    int64
 		ScheduledDate time.Time
@@ -1241,7 +1253,7 @@ func queryJobSummaries(cleanerID uuid.UUID, statuses []string, includeFullAddres
 	}
 
 	query := database.DB.Table("bookings").Select(
-		"bookings.id as booking_id, services.name as service_name, bookings.status, bookings.total_price, bookings.scheduled_date, bookings.scheduled_time, addresses.city, addresses.state, addresses.address_line1, addresses.address_line2, addresses.postal_code, addresses.country",
+		"bookings.id as booking_id, services.name as service_name, services.deutsch_service_name as deutsch_service_name, services.deutsch_description as deutsch_description, bookings.status, bookings.total_price, bookings.scheduled_date, bookings.scheduled_time, addresses.city, addresses.state, addresses.address_line1, addresses.address_line2, addresses.postal_code, addresses.country",
 	).Joins("JOIN services ON services.id = bookings.service_id").
 		Joins("JOIN addresses ON addresses.id = bookings.address_id").
 		Where("bookings.cleaner_id = ? AND bookings.status IN ?", cleanerID, statuses).
@@ -1270,6 +1282,8 @@ func queryJobSummaries(cleanerID uuid.UUID, statuses []string, includeFullAddres
 		result = append(result, map[string]interface{}{
 			"booking_id":     r.BookingID,
 			"service_name":   r.ServiceName,
+			"deutsch_service_name": r.DeutschServiceName,
+			"deutsch_service_description": r.DeutschDescription,
 			"status":         r.Status,
 			"scheduled_date": r.ScheduledDate,
 			"scheduled_time": r.ScheduledTime,
@@ -1285,6 +1299,8 @@ func queryCompletedJobs(cleanerID uuid.UUID, page, limit int) ([]map[string]inte
 	type row struct {
 		BookingID     uuid.UUID
 		ServiceName   string
+		DeutschServiceName *string
+		DeutschDescription *string
 		Status        string
 		TotalPrice    int64
 		ScheduledDate time.Time
@@ -1294,7 +1310,7 @@ func queryCompletedJobs(cleanerID uuid.UUID, page, limit int) ([]map[string]inte
 	}
 
 	query := database.DB.Table("bookings").Select(
-		"bookings.id as booking_id, services.name as service_name, bookings.status, bookings.total_price, bookings.scheduled_date, bookings.scheduled_time, addresses.city, addresses.state",
+		"bookings.id as booking_id, services.name as service_name, services.deutsch_service_name as deutsch_service_name, services.deutsch_description as deutsch_description, bookings.status, bookings.total_price, bookings.scheduled_date, bookings.scheduled_time, addresses.city, addresses.state",
 	).Joins("JOIN services ON services.id = bookings.service_id").
 		Joins("JOIN addresses ON addresses.id = bookings.address_id").
 		Where("bookings.cleaner_id = ? AND bookings.status IN ?", cleanerID, []string{"COMPLETED", "REVIEWED"}).
@@ -1318,6 +1334,8 @@ func queryCompletedJobs(cleanerID uuid.UUID, page, limit int) ([]map[string]inte
 		result = append(result, map[string]interface{}{
 			"booking_id":     r.BookingID,
 			"service_name":   r.ServiceName,
+			"deutsch_service_name": r.DeutschServiceName,
+			"deutsch_service_description": r.DeutschDescription,
 			"status":         r.Status,
 			"scheduled_date": r.ScheduledDate,
 			"scheduled_time": r.ScheduledTime,
@@ -1336,11 +1354,12 @@ func getBookingExtraSummaries(bookingID uuid.UUID) ([]map[string]interface{}, er
 		ID             uuid.UUID
 		ServiceExtraID uuid.UUID
 		Name           string
+		DeutschName    *string
 		Quantity       int
 		PriceAtBooking int64
 	}
 	var rows []row
-	if err := database.DB.Table("booking_extras").Select("booking_extras.id, booking_extras.service_extra_id, service_extras.name, booking_extras.quantity, booking_extras.price_at_booking").
+	if err := database.DB.Table("booking_extras").Select("booking_extras.id, booking_extras.service_extra_id, service_extras.name, service_extras.deutsch_extra_name as deutsch_name, booking_extras.quantity, booking_extras.price_at_booking").
 		Joins("JOIN service_extras ON service_extras.id = booking_extras.service_extra_id").
 		Where("booking_extras.booking_id = ?", bookingID).
 		Scan(&rows).Error; err != nil {
@@ -1353,6 +1372,7 @@ func getBookingExtraSummaries(bookingID uuid.UUID) ([]map[string]interface{}, er
 			"id":               r.ID,
 			"service_extra_id": r.ServiceExtraID,
 			"name":             r.Name,
+			"deutsch_extra_name": r.DeutschName,
 			"quantity":         r.Quantity,
 			"price_at_booking": r.PriceAtBooking,
 		})

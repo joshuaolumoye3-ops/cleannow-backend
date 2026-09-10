@@ -12,6 +12,8 @@ import (
 type ServiceSummary struct {
 	ID          string  `json:"id"`
 	Name        string  `json:"name"`
+	DeutschName *string `json:"deutsch_service_name,omitempty"`
+	DeutschDesc *string `json:"deutsch_description,omitempty"`
 	Description *string `json:"description,omitempty"`
 	BasePrice   int64   `json:"base_price"`
 	IconURL     *string `json:"icon_url,omitempty"`
@@ -24,6 +26,7 @@ type ServiceSummary struct {
 type ServiceExtraSummary struct {
 	ID          string  `json:"id"`
 	Name        string  `json:"name"`
+	DeutschName *string `json:"deutsch_extra_name,omitempty"`
 	Description *string `json:"description,omitempty"`
 	Price       int64   `json:"price"`
 	IsActive    bool    `json:"is_active"`
@@ -50,6 +53,8 @@ func ListActiveServices() ([]ServiceSummary, error) {
 		result = append(result, ServiceSummary{
 			ID:          svc.ID.String(),
 			Name:        svc.Name,
+			DeutschName: svc.DeutschServiceName,
+			DeutschDesc: svc.DeutschDescription,
 			Description: svc.Description,
 			BasePrice:   svc.BasePrice,
 			IconURL:     svc.IconURL,
@@ -84,6 +89,7 @@ func ListActiveExtrasForService(serviceID uuid.UUID) ([]ServiceExtraSummary, err
 		result[i] = ServiceExtraSummary{
 			ID:          extra.ID.String(),
 			Name:        extra.Name,
+			DeutschName: extra.DeutschExtraName,
 			Description: extra.Description,
 			Price:       extra.Price,
 			IsActive:    extra.IsActive,

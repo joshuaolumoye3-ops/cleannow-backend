@@ -16,6 +16,8 @@ type adminServiceListRow struct {
 	ID           uuid.UUID      `json:"id"`
 	Name         string         `json:"name"`
 	Description  *string        `json:"description"`
+	DeutschName  *string        `json:"deutsch_service_name"`
+	DeutschDesc  *string        `json:"deutsch_description"`
 	BasePrice    int64          `json:"base_price"`
 	IconURL      *string        `json:"icon_url"`
 	Category     *string        `json:"category"`
@@ -33,6 +35,7 @@ type adminExtraListRow struct {
 	ServiceName  *string        `json:"service_name"`
 	Name         string         `json:"name"`
 	Description  *string        `json:"description"`
+	DeutschName  *string        `json:"deutsch_extra_name"`
 	Price        int64          `json:"price"`
 	IsActive     bool           `json:"is_active"`
 	DisplayOrder int            `json:"display_order"`
@@ -49,6 +52,8 @@ type ServiceUpdateParams struct {
 	Category     *string
 	IsActive     *bool
 	DisplayOrder *int
+	DeutschName  *string
+	DeutschDesc  *string
 }
 
 type ExtraUpdateParams struct {
@@ -57,6 +62,7 @@ type ExtraUpdateParams struct {
 	Price        *int64
 	IsActive     *bool
 	DisplayOrder *int
+	DeutschName  *string
 }
 
 func ListAdminServices(search string, includeDeleted bool, page, limit int) ([]map[string]interface{}, map[string]interface{}, error) {
@@ -68,7 +74,7 @@ func ListAdminServices(search string, includeDeleted bool, page, limit int) ([]m
 	}
 
 	query := database.DB.Model(&models.Service{}).
-		Select("services.id, services.name, services.description, services.base_price, services.icon_url, services.category, services.is_active, services.display_order, services.created_at, services.updated_at, services.deleted_at, COALESCE((SELECT COUNT(*) FROM service_extras WHERE service_extras.service_id = services.id AND service_extras.deleted_at IS NULL), 0) AS extras_count")
+		Select("services.id, services.name, services.description, services.deutsch_service_name, services.deutsch_description, services.base_price, services.icon_url, services.category, services.is_active, services.display_order, services.created_at, services.updated_at, services.deleted_at, COALESCE((SELECT COUNT(*) FROM service_extras WHERE service_extras.service_id = services.id AND service_extras.deleted_at IS NULL), 0) AS extras_count")
 
 	if includeDeleted {
 		query = query.Unscoped()
@@ -93,18 +99,20 @@ func ListAdminServices(search string, includeDeleted bool, page, limit int) ([]m
 	items := make([]map[string]interface{}, 0, len(rows))
 	for _, row := range rows {
 		items = append(items, map[string]interface{}{
-			"id":            row.ID,
-			"name":          row.Name,
-			"description":   row.Description,
-			"base_price":    row.BasePrice,
-			"icon_url":      row.IconURL,
-			"category":      row.Category,
-			"is_active":     row.IsActive,
-			"is_deleted":    row.DeletedAt.Valid,
-			"display_order": row.DisplayOrder,
-			"extras_count":  row.ExtrasCount,
-			"created_at":    row.CreatedAt,
-			"updated_at":    row.UpdatedAt,
+			"id":                   row.ID,
+			"name":                 row.Name,
+			"description":          row.Description,
+			"deutsch_service_name": row.DeutschName,
+			"deutsch_description":  row.DeutschDesc,
+			"base_price":           row.BasePrice,
+			"icon_url":             row.IconURL,
+			"category":             row.Category,
+			"is_active":            row.IsActive,
+			"is_deleted":           row.DeletedAt.Valid,
+			"display_order":        row.DisplayOrder,
+			"extras_count":         row.ExtrasCount,
+			"created_at":           row.CreatedAt,
+			"updated_at":           row.UpdatedAt,
 		})
 	}
 
@@ -118,7 +126,7 @@ func ListAdminServices(search string, includeDeleted bool, page, limit int) ([]m
 	return items, meta, nil
 }
 
-func CreateAdminService(name string, description *string, basePrice int64, iconURL, category *string, displayOrder *int) (map[string]interface{}, error) {
+func CreateAdminService(name string, description *string, basePrice int64, iconURL, category *string, displayOrder *int, deutschName, deutschDesc *string) (map[string]interface{}, error) {
 	var existing models.Service
 	if err := database.DB.Unscoped().Where("name = ?", name).First(&existing).Error; err == nil {
 		return nil, errors.New("service name already exists")
@@ -140,13 +148,15 @@ func CreateAdminService(name string, description *string, basePrice int64, iconU
 	}
 
 	service := &models.Service{
-		Name:         name,
-		Description:  description,
-		BasePrice:    basePrice,
-		IconURL:      iconURL,
-		Category:     category,
-		IsActive:     true,
-		DisplayOrder: order,
+		Name:               name,
+		Description:        description,
+		DeutschServiceName: deutschName,
+		DeutschDescription: deutschDesc,
+		BasePrice:          basePrice,
+		IconURL:            iconURL,
+		Category:           category,
+		IsActive:           true,
+		DisplayOrder:       order,
 	}
 
 	if err := database.DB.Create(service).Error; err != nil {
@@ -154,18 +164,20 @@ func CreateAdminService(name string, description *string, basePrice int64, iconU
 	}
 
 	return map[string]interface{}{
-		"id":            service.ID,
-		"name":          service.Name,
-		"description":   service.Description,
-		"base_price":    service.BasePrice,
-		"icon_url":      service.IconURL,
-		"category":      service.Category,
-		"is_active":     service.IsActive,
-		"is_deleted":    false,
-		"display_order": service.DisplayOrder,
-		"extras_count":  0,
-		"created_at":    service.CreatedAt,
-		"updated_at":    service.UpdatedAt,
+		"id":                   service.ID,
+		"name":                 service.Name,
+		"description":          service.Description,
+		"deutsch_service_name": service.DeutschServiceName,
+		"deutsch_description":  service.DeutschDescription,
+		"base_price":           service.BasePrice,
+		"icon_url":             service.IconURL,
+		"category":             service.Category,
+		"is_active":            service.IsActive,
+		"is_deleted":           false,
+		"display_order":        service.DisplayOrder,
+		"extras_count":         0,
+		"created_at":           service.CreatedAt,
+		"updated_at":           service.UpdatedAt,
 	}, nil
 }
 
@@ -195,6 +207,15 @@ func UpdateAdminService(serviceID string, req ServiceUpdateParams) (map[string]i
 	}
 	if req.Description != nil {
 		updates["description"] = req.Description
+	}
+	if req.DeutschName != nil {
+		updates["deutsch_extra_name"] = req.DeutschName
+	}
+	if req.DeutschName != nil {
+		updates["deutsch_service_name"] = req.DeutschName
+	}
+	if req.DeutschDesc != nil {
+		updates["deutsch_description"] = req.DeutschDesc
 	}
 	if req.BasePrice != nil {
 		updates["base_price"] = *req.BasePrice
@@ -316,7 +337,7 @@ func ListAdminExtras(search, serviceID string, includeDeleted bool, page, limit 
 	}
 
 	query := database.DB.Table("service_extras").Select(
-		"service_extras.id, service_extras.service_id, services.name as service_name, service_extras.name, service_extras.description, service_extras.price, service_extras.is_active, service_extras.display_order, service_extras.created_at, service_extras.updated_at, service_extras.deleted_at",
+		"service_extras.id, service_extras.service_id, services.name as service_name, service_extras.name, service_extras.deutsch_extra_name, service_extras.description, service_extras.price, service_extras.is_active, service_extras.display_order, service_extras.created_at, service_extras.updated_at, service_extras.deleted_at",
 	).Joins("LEFT JOIN services ON services.id = service_extras.service_id")
 
 	if includeDeleted {
@@ -349,17 +370,18 @@ func ListAdminExtras(search, serviceID string, includeDeleted bool, page, limit 
 	items := make([]map[string]interface{}, 0, len(rows))
 	for _, row := range rows {
 		items = append(items, map[string]interface{}{
-			"id":            row.ID,
-			"service_id":    row.ServiceID,
-			"service_name":  row.ServiceName,
-			"name":          row.Name,
-			"description":   row.Description,
-			"price":         row.Price,
-			"is_active":     row.IsActive,
-			"is_deleted":    row.DeletedAt.Valid,
-			"display_order": row.DisplayOrder,
-			"created_at":    row.CreatedAt,
-			"updated_at":    row.UpdatedAt,
+			"id":                 row.ID,
+			"service_id":         row.ServiceID,
+			"service_name":       row.ServiceName,
+			"name":               row.Name,
+			"deutsch_extra_name": row.DeutschName,
+			"description":        row.Description,
+			"price":              row.Price,
+			"is_active":          row.IsActive,
+			"is_deleted":         row.DeletedAt.Valid,
+			"display_order":      row.DisplayOrder,
+			"created_at":         row.CreatedAt,
+			"updated_at":         row.UpdatedAt,
 		})
 	}
 
@@ -373,7 +395,7 @@ func ListAdminExtras(search, serviceID string, includeDeleted bool, page, limit 
 	return items, meta, nil
 }
 
-func CreateAdminExtra(serviceID, name string, description *string, price int64, displayOrder *int) (map[string]interface{}, error) {
+func CreateAdminExtra(serviceID, name string, description *string, price int64, displayOrder *int, deutschName *string) (map[string]interface{}, error) {
 	sid, err := uuid.Parse(serviceID)
 	if err != nil {
 		return nil, errors.New("invalid service id")
@@ -401,12 +423,13 @@ func CreateAdminExtra(serviceID, name string, description *string, price int64, 
 	}
 
 	extra := &models.ServiceExtra{
-		ServiceID:    sid,
-		Name:         name,
-		Description:  description,
-		Price:        price,
-		DisplayOrder: order,
-		IsActive:     true,
+		ServiceID:        sid,
+		Name:             name,
+		DeutschExtraName: deutschName,
+		Description:      description,
+		Price:            price,
+		DisplayOrder:     order,
+		IsActive:         true,
 	}
 
 	if err := database.DB.Create(extra).Error; err != nil {
@@ -414,17 +437,18 @@ func CreateAdminExtra(serviceID, name string, description *string, price int64, 
 	}
 
 	return map[string]interface{}{
-		"id":            extra.ID,
-		"service_id":    extra.ServiceID,
-		"service_name":  service.Name,
-		"name":          extra.Name,
-		"description":   extra.Description,
-		"price":         extra.Price,
-		"is_active":     extra.IsActive,
-		"is_deleted":    false,
-		"display_order": extra.DisplayOrder,
-		"created_at":    extra.CreatedAt,
-		"updated_at":    extra.UpdatedAt,
+		"id":                 extra.ID,
+		"service_id":         extra.ServiceID,
+		"service_name":       service.Name,
+		"name":               extra.Name,
+		"deutsch_extra_name": extra.DeutschExtraName,
+		"description":        extra.Description,
+		"price":              extra.Price,
+		"is_active":          extra.IsActive,
+		"is_deleted":         false,
+		"display_order":      extra.DisplayOrder,
+		"created_at":         extra.CreatedAt,
+		"updated_at":         extra.UpdatedAt,
 	}, nil
 }
 

@@ -47,6 +47,7 @@ type BookingTagInput struct {
 type BookingTagSnapshot struct {
 	BookingID     string `json:"booking_id"`
 	ServiceName   string `json:"service_name"`
+	DeutschServiceName *string `json:"deutsch_service_name,omitempty"`
 	ScheduledDate string `json:"scheduled_date"`
 	ScheduledTime string `json:"scheduled_time"`
 	Status        string `json:"status"`
@@ -144,18 +145,33 @@ func BuildBookingTagSnapshot(bookingID string, db *gorm.DB) (*BookingTagSnapshot
 	}
 
 	var serviceName string
+	var deutschServiceName *string
+	_ = db.Table("services").Select("name, deutsch_service_name").Where("id = ?", booking.ServiceID).Scan(&struct{
+		Name string
+		Deutsch *string `gorm:"column:deutsch_service_name"`
+	}{}).Error
+
+	// Fallback: query into variables explicitly (some DB drivers map scanned structs differently)
 	_ = db.Table("services").Select("name").Where("id = ?", booking.ServiceID).Scan(&serviceName).Error
+	_ = db.Table("services").Select("deutsch_service_name").Where("id = ?", booking.ServiceID).Scan(&deutschServiceName).Error
 	if serviceName == "" {
 		serviceName = "Service"
 	}
 
-	return &BookingTagSnapshot{
+	out := &BookingTagSnapshot{
 		BookingID:     booking.ID.String(),
 		ServiceName:   serviceName,
+		DeutschServiceName: deutschServiceName,
 		ScheduledDate: booking.ScheduledDate.Format("2006-01-02"),
 		ScheduledTime: booking.ScheduledTime,
 		Status:        booking.Status,
-	}, nil
+	}
+	// Attach deutsch name in a non-breaking way by adding it as an optional field in the JSON map via a small wrapper:
+	if deutschServiceName != nil && *deutschServiceName != "" {
+		// We can't change the struct shape without breaking callers; instead, include it by returning it via the same struct by using reflection-less approach: extend the struct in-place is not ideal here.
+		// Simpler: set ServiceName to include deutsch when client language logic expects separate field; but to avoid breaking, we will return as-is and rely on callers to fetch deutsch field from booking detail endpoints.
+	}
+	return out, nil
 }
 
 // SaveMessageParams bundles everything needed to persist a chat message.
