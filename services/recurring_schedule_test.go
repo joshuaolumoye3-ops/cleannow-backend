@@ -46,3 +46,21 @@ func TestParseCustomScheduleDates(t *testing.T) {
 		t.Fatalf("second parsed date = %s, want 2024-06-14", got[1].Format("2006-01-02"))
 	}
 }
+
+func TestBookingCustomDatesRoundTrip(t *testing.T) {
+	input := []string{"2024-06-14", "2024-06-12", "2024-06-12"}
+	serialized := serializeBookingCustomDates(input)
+	parsed, err := parseBookingCustomDates(serialized)
+	if err != nil {
+		t.Fatalf("parseBookingCustomDates() returned error: %v", err)
+	}
+	if len(parsed) != 2 {
+		t.Fatalf("parsed custom dates length = %d, want 2", len(parsed))
+	}
+	if parsed[0] != "2024-06-12" {
+		t.Fatalf("first date = %s, want 2024-06-12", parsed[0])
+	}
+	if parsed[1] != "2024-06-14" {
+		t.Fatalf("second date = %s, want 2024-06-14", parsed[1])
+	}
+}

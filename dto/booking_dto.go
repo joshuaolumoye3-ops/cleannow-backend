@@ -91,6 +91,7 @@ type ModifyBookingRequest struct {
 	ScheduledDate *string               `json:"scheduled_date" binding:"omitempty,datetime=2006-01-02"`
 	ScheduledTime *string               `json:"scheduled_time"`
 	AddressID     *string               `json:"address_id" binding:"omitempty,uuid4"`
+	CustomDates   []string              `json:"custom_dates"`
 	AddExtras     []BookingExtraRequest `json:"add_extras,omitempty" binding:"omitempty,dive"`
 }
 
@@ -129,6 +130,7 @@ type BookingDetailResponse struct {
 	ScheduledDate             string                 `json:"scheduled_date"`
 	ScheduledTime             string                 `json:"scheduled_time"`
 	Frequency                 string                 `json:"frequency"`
+	CustomDates               []string               `json:"custom_dates,omitempty"`
 	Notes                     *string                `json:"notes,omitempty"`
 	BasePrice                 int64                  `json:"base_price"`
 	ExtrasTotal               int64                  `json:"extras_total"`

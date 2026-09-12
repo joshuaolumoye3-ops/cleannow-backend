@@ -24,6 +24,7 @@ type Booking struct {
 	ScheduledDate time.Time  `gorm:"type:date;not null;index" json:"scheduled_date"`
 	ScheduledTime string     `gorm:"type:varchar(20);not null" json:"scheduled_time"`
 	Frequency     string     `gorm:"type:varchar(20);not null" json:"frequency"`
+	CustomDates   string     `gorm:"type:text" json:"custom_dates,omitempty"`
 	Notes         *string    `gorm:"type:text" json:"notes,omitempty"`
 	BasePrice     int64      `gorm:"not null" json:"base_price"`
 	ExtrasTotal   int64      `gorm:"not null" json:"extras_total"`

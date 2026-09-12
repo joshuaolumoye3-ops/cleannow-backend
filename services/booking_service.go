@@ -114,17 +114,13 @@ func resolveRecurringDayOfWeek(req dto.CreateBookingRequest, fallback time.Time)
 	return int(fallback.Weekday())
 }
 
-func parseCustomScheduleDates(req dto.CreateBookingRequest) ([]time.Time, error) {
-	items := req.CustomDates
-	if len(items) == 0 && strings.TrimSpace(req.ScheduledDate) != "" {
-		items = []string{req.ScheduledDate}
-	}
+func normalizeCustomDateList(items []string) ([]string, error) {
 	if len(items) == 0 {
-		return nil, errors.New("custom_dates is required for custom recurring bookings")
+		return nil, errors.New("custom_dates is required for custom bookings")
 	}
 
 	seen := make(map[string]struct{}, len(items))
-	parsed := make([]time.Time, 0, len(items))
+	normalized := make([]string, 0, len(items))
 	for _, raw := range items {
 		value := strings.TrimSpace(raw)
 		if value == "" {
@@ -139,10 +135,62 @@ func parseCustomScheduleDates(req dto.CreateBookingRequest) ([]time.Time, error)
 			continue
 		}
 		seen[key] = struct{}{}
-		parsed = append(parsed, date)
+		normalized = append(normalized, key)
 	}
-	if len(parsed) == 0 {
+	if len(normalized) == 0 {
 		return nil, errors.New("custom_dates does not contain any valid dates")
+	}
+	sort.Strings(normalized)
+	return normalized, nil
+}
+
+func serializeBookingCustomDates(items []string) string {
+	if len(items) == 0 {
+		return "[]"
+	}
+	values, err := normalizeCustomDateList(items)
+	if err != nil {
+		return "[]"
+	}
+	payload, err := json.Marshal(values)
+	if err != nil {
+		return "[]"
+	}
+	return string(payload)
+}
+
+func parseBookingCustomDates(raw string) ([]string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "null" {
+		return nil, nil
+	}
+	var dates []string
+	if err := json.Unmarshal([]byte(trimmed), &dates); err != nil {
+		return nil, err
+	}
+	return normalizeCustomDateList(dates)
+}
+
+func parseCustomScheduleDates(req dto.CreateBookingRequest) ([]time.Time, error) {
+	items := req.CustomDates
+	if len(items) == 0 && strings.TrimSpace(req.ScheduledDate) != "" {
+		items = []string{req.ScheduledDate}
+	}
+	if len(items) == 0 {
+		return nil, errors.New("custom_dates is required for custom recurring bookings")
+	}
+
+	normalized, err := normalizeCustomDateList(items)
+	if err != nil {
+		return nil, err
+	}
+	parsed := make([]time.Time, 0, len(normalized))
+	for _, value := range normalized {
+		date, err := time.Parse("2006-01-02", value)
+		if err != nil {
+			return nil, err
+		}
+		parsed = append(parsed, date)
 	}
 	return parsed, nil
 }
@@ -425,6 +473,11 @@ func createCustomBookingSeries(clientID uuid.UUID, req dto.CreateBookingRequest,
 	sort.Slice(customDates, func(i, j int) bool { return customDates[i].Before(customDates[j]) })
 	firstBookingID := uuid.Nil
 
+	customDateStrings := make([]string, 0, len(customDates))
+	for _, selectedDate := range customDates {
+		customDateStrings = append(customDateStrings, selectedDate.Format("2006-01-02"))
+	}
+
 	for _, selectedDate := range customDates {
 		if err := validateBookingSchedule(selectedDate, req.ScheduledTime, settings); err != nil {
 			return nil, err
@@ -442,6 +495,7 @@ func createCustomBookingSeries(clientID uuid.UUID, req dto.CreateBookingRequest,
 			ScheduledDate:    selectedDate,
 			ScheduledTime:    req.ScheduledTime,
 			Frequency:        "custom",
+			CustomDates:      serializeBookingCustomDates(customDateStrings),
 			Notes:            req.Notes,
 			BasePrice:        service.BasePrice,
 			ExtrasTotal:      extrasTotal,
@@ -871,6 +925,13 @@ func GetBookingDetail(clientID, bookingID uuid.UUID) (*dto.BookingDetailResponse
 		}
 	}
 
+	customDates := []string{booking.ScheduledDate.Format("2006-01-02")}
+	if booking.Frequency == "custom" {
+		if parsed, err := parseBookingCustomDates(booking.CustomDates); err == nil && len(parsed) > 0 {
+			customDates = parsed
+		}
+	}
+
 	return &dto.BookingDetailResponse{
 		ID:                        booking.ID.String(),
 		Status:                    booking.Status,
@@ -895,6 +956,7 @@ func GetBookingDetail(clientID, bookingID uuid.UUID) (*dto.BookingDetailResponse
 		ScheduledDate: booking.ScheduledDate.Format("2006-01-02"),
 		ScheduledTime: booking.ScheduledTime,
 		Frequency:     booking.Frequency,
+		CustomDates:   customDates,
 		Notes:         booking.Notes,
 		BasePrice:     booking.BasePrice,
 		ExtrasTotal:   booking.ExtrasTotal,
@@ -1015,6 +1077,36 @@ func ModifyBooking(clientID, bookingID uuid.UUID, req dto.ModifyBookingRequest) 
 			return nil, err
 		}
 		updates["address_id"] = addressID
+	}
+	if req.CustomDates != nil {
+		if booking.Frequency != "custom" {
+			return nil, errors.New("custom_dates can only be updated for custom jobs")
+		}
+		normalized, err := normalizeCustomDateList(req.CustomDates)
+		if err != nil {
+			return nil, err
+		}
+		if len(normalized) == 0 {
+			return nil, errors.New("custom_dates cannot be empty")
+		}
+		futureDates := make([]string, 0, len(normalized))
+		for _, value := range normalized {
+			customDate, err := time.Parse("2006-01-02", value)
+			if err != nil {
+				return nil, err
+			}
+			if customDate.Before(time.Now().In(businessLocationFor(nil)).Truncate(24 * time.Hour)) {
+				continue
+			}
+			futureDates = append(futureDates, value)
+		}
+		if len(futureDates) == 0 {
+			return nil, errors.New("all custom dates are already completed and cannot be edited")
+		}
+		updates["custom_dates"] = serializeBookingCustomDates(futureDates)
+		if earliest, err := time.Parse("2006-01-02", futureDates[0]); err == nil {
+			updates["scheduled_date"] = earliest
+		}
 	}
 
 	if len(updates) > 0 {
