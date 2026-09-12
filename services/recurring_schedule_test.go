@@ -27,8 +27,8 @@ func TestResolveRecurringDayOfWeek(t *testing.T) {
 
 func TestParseCustomScheduleDates(t *testing.T) {
 	req := dto.CreateBookingRequest{
-		Frequency:    "custom",
-		CustomDates:  []string{"2024-06-12", "2024-06-14", "bad-date"},
+		Frequency:     "custom",
+		CustomDates:   []string{"2024-06-12", "2024-06-14", "bad-date"},
 		ScheduledDate: "2024-06-12",
 	}
 

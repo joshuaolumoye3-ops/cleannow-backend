@@ -26,6 +26,7 @@ func Migrate() {
 		&models.Booking{},
 		&models.BookingExtra{},
 		&models.BookingStatusLog{},
+		&models.RecurringSeries{},
 		&models.CleanerProfile{},
 		&models.CleanerAvailability{},
 		&models.BookingNotification{},
