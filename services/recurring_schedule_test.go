@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/cleaners/cleannow-backend/dto"
+	"github.com/cleaners/cleannow-backend/models"
 )
 
 func TestResolveRecurringDayOfWeek(t *testing.T) {
@@ -62,5 +63,17 @@ func TestBookingCustomDatesRoundTrip(t *testing.T) {
 	}
 	if parsed[1] != "2024-06-14" {
 		t.Fatalf("second date = %s, want 2024-06-14", parsed[1])
+	}
+}
+
+func TestBookingPrimaryScheduledDateUsesEarliestCustomDate(t *testing.T) {
+	booking := models.Booking{
+		Frequency:     "custom",
+		ScheduledDate: time.Date(2024, time.June, 14, 0, 0, 0, 0, time.UTC),
+		CustomDates:   serializeBookingCustomDates([]string{"2024-06-14", "2024-06-12", "2024-06-18"}),
+	}
+
+	if got := bookingPrimaryScheduledDate(booking); got != "2024-06-12" {
+		t.Fatalf("bookingPrimaryScheduledDate() = %s, want 2024-06-12", got)
 	}
 }
