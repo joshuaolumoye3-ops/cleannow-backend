@@ -233,19 +233,19 @@ func UpdateAdminService(serviceID string, req ServiceUpdateParams) (map[string]i
 
 	if len(updates) == 0 {
 		return map[string]interface{}{
-			"id":            service.ID,
-			"name":          service.Name,
-			"description":   service.Description,
+			"id":                   service.ID,
+			"name":                 service.Name,
+			"description":          service.Description,
 			"deutsch_service_name": service.DeutschServiceName,
-			"deutsch_description": service.DeutschDescription,
-			"base_price":    service.BasePrice,
-			"icon_url":      service.IconURL,
-			"category":      service.Category,
-			"is_active":     service.IsActive,
-			"is_deleted":    service.DeletedAt.Valid,
-			"display_order": service.DisplayOrder,
-			"created_at":    service.CreatedAt,
-			"updated_at":    service.UpdatedAt,
+			"deutsch_description":  service.DeutschDescription,
+			"base_price":           service.BasePrice,
+			"icon_url":             service.IconURL,
+			"category":             service.Category,
+			"is_active":            service.IsActive,
+			"is_deleted":           service.DeletedAt.Valid,
+			"display_order":        service.DisplayOrder,
+			"created_at":           service.CreatedAt,
+			"updated_at":           service.UpdatedAt,
 		}, nil
 	}
 
@@ -498,18 +498,18 @@ func UpdateAdminExtra(extraID string, req ExtraUpdateParams) (map[string]interfa
 	_ = database.DB.Select("name").First(&service, "id = ?", extra.ServiceID).Error
 
 	return map[string]interface{}{
-		"id":            extra.ID,
-		"service_id":    extra.ServiceID,
-		"service_name":  service.Name,
-		"name":          extra.Name,
+		"id":                 extra.ID,
+		"service_id":         extra.ServiceID,
+		"service_name":       service.Name,
+		"name":               extra.Name,
 		"deutsch_extra_name": extra.DeutschExtraName,
-		"description":   extra.Description,
-		"price":         extra.Price,
-		"is_active":     extra.IsActive,
-		"is_deleted":    extra.DeletedAt.Valid,
-		"display_order": extra.DisplayOrder,
-		"created_at":    extra.CreatedAt,
-		"updated_at":    extra.UpdatedAt,
+		"description":        extra.Description,
+		"price":              extra.Price,
+		"is_active":          extra.IsActive,
+		"is_deleted":         extra.DeletedAt.Valid,
+		"display_order":      extra.DisplayOrder,
+		"created_at":         extra.CreatedAt,
+		"updated_at":         extra.UpdatedAt,
 	}, nil
 }
 
