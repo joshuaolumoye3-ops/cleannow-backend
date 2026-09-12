@@ -1,0 +1,48 @@
+package services
+
+import (
+	"testing"
+	"time"
+
+	"github.com/cleaners/cleannow-backend/dto"
+)
+
+func TestResolveRecurringDayOfWeek(t *testing.T) {
+	date := time.Date(2024, time.June, 12, 0, 0, 0, 0, time.UTC)
+	selected := 2
+	req := dto.CreateBookingRequest{
+		Frequency:     "weekly",
+		ScheduledDate: "2024-06-12",
+		DayOfWeek:     &selected,
+	}
+
+	if got := resolveRecurringDayOfWeek(req, date); got != selected {
+		t.Fatalf("resolveRecurringDayOfWeek() = %d, want %d", got, selected)
+	}
+
+	if got := resolveRecurringDayOfWeek(dto.CreateBookingRequest{Frequency: "weekly", ScheduledDate: "2024-06-12"}, date); got != int(date.Weekday()) {
+		t.Fatalf("resolveRecurringDayOfWeek() fallback = %d, want %d", got, int(date.Weekday()))
+	}
+}
+
+func TestParseCustomScheduleDates(t *testing.T) {
+	req := dto.CreateBookingRequest{
+		Frequency:    "custom",
+		CustomDates:  []string{"2024-06-12", "2024-06-14", "bad-date"},
+		ScheduledDate: "2024-06-12",
+	}
+
+	got, err := parseCustomScheduleDates(req)
+	if err != nil {
+		t.Fatalf("parseCustomScheduleDates() returned error: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("parseCustomScheduleDates() length = %d, want 2", len(got))
+	}
+	if got[0].Format("2006-01-02") != "2024-06-12" {
+		t.Fatalf("first parsed date = %s, want 2024-06-12", got[0].Format("2006-01-02"))
+	}
+	if got[1].Format("2006-01-02") != "2024-06-14" {
+		t.Fatalf("second parsed date = %s, want 2024-06-14", got[1].Format("2006-01-02"))
+	}
+}

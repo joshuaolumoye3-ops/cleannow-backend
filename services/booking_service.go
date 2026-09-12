@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"sort"
 	"strings"
 	"time"
 	_ "time/tzdata" // embeds the IANA timezone database into the binary, so
@@ -104,6 +105,46 @@ func TransitionBookingStatus(tx *gorm.DB, booking *models.Booking, toStatus stri
 
 func normalizeBookingFrequency(freq string) string {
 	return strings.ReplaceAll(strings.TrimSpace(strings.ToLower(freq)), "-", "_")
+}
+
+func resolveRecurringDayOfWeek(req dto.CreateBookingRequest, fallback time.Time) int {
+	if req.DayOfWeek != nil {
+		return *req.DayOfWeek
+	}
+	return int(fallback.Weekday())
+}
+
+func parseCustomScheduleDates(req dto.CreateBookingRequest) ([]time.Time, error) {
+	items := req.CustomDates
+	if len(items) == 0 && strings.TrimSpace(req.ScheduledDate) != "" {
+		items = []string{req.ScheduledDate}
+	}
+	if len(items) == 0 {
+		return nil, errors.New("custom_dates is required for custom recurring bookings")
+	}
+
+	seen := make(map[string]struct{}, len(items))
+	parsed := make([]time.Time, 0, len(items))
+	for _, raw := range items {
+		value := strings.TrimSpace(raw)
+		if value == "" {
+			continue
+		}
+		date, err := time.Parse("2006-01-02", value)
+		if err != nil {
+			continue
+		}
+		key := date.Format("2006-01-02")
+		if _, exists := seen[key]; exists {
+			continue
+		}
+		seen[key] = struct{}{}
+		parsed = append(parsed, date)
+	}
+	if len(parsed) == 0 {
+		return nil, errors.New("custom_dates does not contain any valid dates")
+	}
+	return parsed, nil
 }
 
 func normalizeCancellationReason(reason string) string {
@@ -224,13 +265,23 @@ func CreateBooking(clientID uuid.UUID, req dto.CreateBookingRequest) (*dto.Creat
 		return nil, errors.New("scheduled_date must be in YYYY-MM-DD format")
 	}
 
-	if strings.TrimSpace(req.ScheduledTime) == "" {
-		return nil, errors.New("scheduled_time is required")
-	}
-
 	settings, err := GetPlatformSettings()
 	if err != nil {
 		return nil, fmt.Errorf("loading platform settings: %w", err)
+	}
+	if req.Frequency == "custom" {
+		customDates, err := parseCustomScheduleDates(req)
+		if err != nil {
+			return nil, err
+		}
+		if len(customDates) == 0 {
+			return nil, errors.New("custom_dates is required for custom selection")
+		}
+		return createCustomBookingSeries(clientID, req, customDates, serviceID, addressID, service, settings)
+	}
+
+	if strings.TrimSpace(req.ScheduledTime) == "" {
+		return nil, errors.New("scheduled_time is required")
 	}
 	if err := validateBookingSchedule(scheduledDate, req.ScheduledTime, settings); err != nil {
 		return nil, err
@@ -288,7 +339,7 @@ func CreateBooking(clientID uuid.UUID, req dto.CreateBookingRequest) (*dto.Creat
 			ServiceID:          serviceID,
 			AddressID:          addressID,
 			Frequency:          req.Frequency,
-			DayOfWeek:          int(scheduledDate.Weekday()),
+			DayOfWeek:          resolveRecurringDayOfWeek(req, scheduledDate),
 			SecondDayOfWeek:    req.SecondDayOfWeek,
 			PreferredTime:      req.ScheduledTime,
 			ExtrasSnapshot:     extrasSnapshot,
@@ -366,6 +417,70 @@ func CreateBooking(clientID uuid.UUID, req dto.CreateBookingRequest) (*dto.Creat
 // buildCreateBookingResponse loads the fresh booking detail and folds in the
 // payment outcome (either "charged immediately" or a Stripe checkout_url to
 // redirect the client to) into a single response payload.
+func createCustomBookingSeries(clientID uuid.UUID, req dto.CreateBookingRequest, customDates []time.Time, serviceID, addressID uuid.UUID, service *models.Service, settings *models.PlatformSettings) (*dto.CreateBookingResponse, error) {
+	if strings.TrimSpace(req.ScheduledTime) == "" {
+		return nil, errors.New("scheduled_time is required")
+	}
+
+	sort.Slice(customDates, func(i, j int) bool { return customDates[i].Before(customDates[j]) })
+	firstBookingID := uuid.Nil
+
+	for _, selectedDate := range customDates {
+		if err := validateBookingSchedule(selectedDate, req.ScheduledTime, settings); err != nil {
+			return nil, err
+		}
+		_, extrasTotal, bookingExtras, err := buildBookingExtras(serviceID, req.Extras)
+		if err != nil {
+			return nil, err
+		}
+
+		booking := &models.Booking{
+			ClientID:         clientID,
+			ServiceID:        serviceID,
+			AddressID:        addressID,
+			Status:           string(dto.BookingStatusDraft),
+			ScheduledDate:    selectedDate,
+			ScheduledTime:    req.ScheduledTime,
+			Frequency:        "custom",
+			Notes:            req.Notes,
+			BasePrice:        service.BasePrice,
+			ExtrasTotal:      extrasTotal,
+			PromoDiscount:    0,
+			TotalPrice:       service.BasePrice + extrasTotal,
+			ExpressSurcharge: 0,
+		}
+
+		if err := database.DB.Transaction(func(tx *gorm.DB) error {
+			if err := tx.Create(booking).Error; err != nil {
+				return err
+			}
+			for i := range bookingExtras {
+				bookingExtras[i].BookingID = booking.ID
+				if err := tx.Create(&bookingExtras[i]).Error; err != nil {
+					return err
+				}
+			}
+			if err := TransitionBookingStatus(tx, booking, string(dto.BookingStatusDraft), "custom booking created", "client"); err != nil {
+				return err
+			}
+			return nil
+		}); err != nil {
+			return nil, fmt.Errorf("creating custom booking: %w", err)
+		}
+		if firstBookingID == uuid.Nil {
+			firstBookingID = booking.ID
+		}
+	}
+	if firstBookingID == uuid.Nil {
+		return nil, errors.New("no custom bookings were created")
+	}
+	paymentResp, err := InitiatePaymentForBooking(clientID, firstBookingID)
+	if err != nil {
+		return nil, fmt.Errorf("initiating payment: %w", err)
+	}
+	return buildCreateBookingResponse(clientID, firstBookingID, paymentResp)
+}
+
 func buildCreateBookingResponse(clientID, bookingID uuid.UUID, paymentResp *dto.InitiatePaymentResponse) (*dto.CreateBookingResponse, error) {
 	detail, err := GetBookingDetail(clientID, bookingID)
 	if err != nil {

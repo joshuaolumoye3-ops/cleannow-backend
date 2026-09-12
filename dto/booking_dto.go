@@ -10,6 +10,8 @@ type CreateBookingRequest struct {
 	ScheduledTime string                `json:"scheduled_time" binding:"required"`
 	Extras        []BookingExtraRequest `json:"extras"`
 	Frequency     string                `json:"frequency"`
+	DayOfWeek     *int                  `json:"day_of_week" binding:"omitempty,gte=0,lte=6"`
+	CustomDates   []string              `json:"custom_dates"`
 	Notes         *string               `json:"notes"`
 	Rooms         int                   `json:"rooms" binding:"omitempty,min=1"`
 	// IsExpress requests same/rush-turnaround service. When true and the
