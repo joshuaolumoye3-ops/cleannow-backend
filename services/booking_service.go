@@ -195,7 +195,10 @@ func parseCustomScheduleDates(req dto.CreateBookingRequest) ([]time.Time, error)
 	return parsed, nil
 }
 
-func bookingPrimaryScheduledDate(booking models.Booking) string {
+func bookingPrimaryScheduledDate(booking *models.Booking) string {
+	if booking == nil {
+		return ""
+	}
 	if strings.EqualFold(booking.Frequency, "custom") {
 		if parsed, err := parseBookingCustomDates(booking.CustomDates); err == nil && len(parsed) > 0 {
 			return parsed[0]
@@ -864,7 +867,7 @@ func ListBookings(clientID uuid.UUID, statusFilter string, page, limit int) (*dt
 			ID:                 booking.ID.String(),
 			ServiceName:        serviceName,
 			DeutschServiceName: deutschName,
-			ScheduledDate:      bookingPrimaryScheduledDate(booking),
+			ScheduledDate:      bookingPrimaryScheduledDate(&booking),
 			ScheduledTime:      booking.ScheduledTime,
 			Status:             booking.Status,
 			TotalPrice:         booking.TotalPrice,
@@ -940,7 +943,7 @@ func GetBookingDetail(clientID, bookingID uuid.UUID) (*dto.BookingDetailResponse
 			customDates = parsed
 		}
 	}
-	primaryScheduledDate := bookingPrimaryScheduledDate(booking)
+	primaryScheduledDate := bookingPrimaryScheduledDate(&booking)
 
 	return &dto.BookingDetailResponse{
 		ID:                        booking.ID.String(),

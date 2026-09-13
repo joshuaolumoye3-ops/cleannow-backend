@@ -73,7 +73,7 @@ func TestBookingPrimaryScheduledDateUsesEarliestCustomDate(t *testing.T) {
 		CustomDates:   serializeBookingCustomDates([]string{"2024-06-14", "2024-06-12", "2024-06-18"}),
 	}
 
-	if got := bookingPrimaryScheduledDate(booking); got != "2024-06-12" {
+	if got := bookingPrimaryScheduledDate(&booking); got != "2024-06-12" {
 		t.Fatalf("bookingPrimaryScheduledDate() = %s, want 2024-06-12", got)
 	}
 }
