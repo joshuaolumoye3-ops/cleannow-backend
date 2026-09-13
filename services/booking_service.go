@@ -943,7 +943,7 @@ func GetBookingDetail(clientID, bookingID uuid.UUID) (*dto.BookingDetailResponse
 			customDates = parsed
 		}
 	}
-	primaryScheduledDate := bookingPrimaryScheduledDate(&booking)
+	primaryScheduledDate := bookingPrimaryScheduledDate(booking)
 
 	return &dto.BookingDetailResponse{
 		ID:                        booking.ID.String(),
