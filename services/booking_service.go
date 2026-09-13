@@ -423,9 +423,12 @@ func CreateBooking(clientID uuid.UUID, req dto.CreateBookingRequest) (*dto.Creat
 			return nil, err
 		}
 
-		paymentResp, err := InitiatePaymentForBooking(clientID, booking.ID)
-		if err != nil {
-			return nil, fmt.Errorf("initiating payment: %w", err)
+		// TEMPORARY: skip payment initiation so booking creation can be tested
+		// without triggering Stripe or redirecting the client.
+		paymentResp := &dto.InitiatePaymentResponse{
+			BookingID:     booking.ID.String(),
+			PaymentStatus: "paid",
+			Charged:       true,
 		}
 		return buildCreateBookingResponse(clientID, booking.ID, paymentResp)
 	}
@@ -467,9 +470,12 @@ func CreateBooking(clientID uuid.UUID, req dto.CreateBookingRequest) (*dto.Creat
 		return nil, fmt.Errorf("creating booking: %w", err)
 	}
 
-	paymentResp, err := InitiatePaymentForBooking(clientID, booking.ID)
-	if err != nil {
-		return nil, fmt.Errorf("initiating payment: %w", err)
+	// TEMPORARY: skip payment initiation so booking creation can be tested
+	// without triggering Stripe or redirecting the client.
+	paymentResp := &dto.InitiatePaymentResponse{
+		BookingID:     booking.ID.String(),
+		PaymentStatus: "paid",
+		Charged:       true,
 	}
 	return buildCreateBookingResponse(clientID, booking.ID, paymentResp)
 }
@@ -540,9 +546,12 @@ func createCustomBookingSeries(clientID uuid.UUID, req dto.CreateBookingRequest,
 	if firstBookingID == uuid.Nil {
 		return nil, errors.New("no custom bookings were created")
 	}
-	paymentResp, err := InitiatePaymentForBooking(clientID, firstBookingID)
-	if err != nil {
-		return nil, fmt.Errorf("initiating payment: %w", err)
+	// TEMPORARY: skip payment initiation so custom booking creation can be tested
+	// without triggering Stripe or redirecting the client.
+	paymentResp := &dto.InitiatePaymentResponse{
+		BookingID:     firstBookingID.String(),
+		PaymentStatus: "paid",
+		Charged:       true,
 	}
 	return buildCreateBookingResponse(clientID, firstBookingID, paymentResp)
 }
