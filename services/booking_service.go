@@ -195,16 +195,128 @@ func parseCustomScheduleDates(req dto.CreateBookingRequest) ([]time.Time, error)
 	return parsed, nil
 }
 
-func bookingPrimaryScheduledDate(booking *models.Booking) string {
-	if booking == nil {
-		return ""
-	}
+func bookingPrimaryScheduledDate(booking models.Booking) string {
 	if strings.EqualFold(booking.Frequency, "custom") {
 		if parsed, err := parseBookingCustomDates(booking.CustomDates); err == nil && len(parsed) > 0 {
 			return parsed[0]
 		}
 	}
 	return booking.ScheduledDate.Format("2006-01-02")
+}
+
+func pickBookingStatus(statuses ...string) string {
+	priority := map[string]int{
+		"DISPUTED":        90,
+		"REVIEWING":       80,
+		"IN_PROGRESS":     70,
+		"ON_THE_WAY":      60,
+		"CONFIRMED":       50,
+		"MATCHING":        40,
+		"PAYMENT_HELD":    30,
+		"NOTIFIED":        25,
+		"COMPLETED":       20,
+		"REVIEWED":        15,
+		"DRAFT":           10,
+		"PENDING_PAYMENT": 5,
+	}
+	bestStatus := ""
+	bestScore := -1
+	for _, status := range statuses {
+		trimmed := strings.TrimSpace(status)
+		if trimmed == "" {
+			continue
+		}
+		score := priority[strings.ToUpper(trimmed)]
+		if score > bestScore {
+			bestStatus = trimmed
+			bestScore = score
+		}
+	}
+	return bestStatus
+}
+
+func uniqueSortedDates(values []string) []string {
+	seen := map[string]struct{}{}
+	ordered := make([]string, 0, len(values))
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		if _, ok := seen[value]; ok {
+			continue
+		}
+		seen[value] = struct{}{}
+		ordered = append(ordered, value)
+	}
+	sort.Strings(ordered)
+	return ordered
+}
+
+func earliestDateFromStrings(values []string) time.Time {
+	if len(values) == 0 {
+		return time.Time{}
+	}
+	selected := values[0]
+	for _, value := range values[1:] {
+		if value < selected {
+			selected = value
+		}
+	}
+	parsed, err := time.Parse("2006-01-02", selected)
+	if err != nil {
+		return time.Time{}
+	}
+	return parsed
+}
+
+func collapseCustomBookingRows(bookings []models.Booking) []models.Booking {
+	if len(bookings) == 0 {
+		return nil
+	}
+
+	result := make([]models.Booking, 0, len(bookings))
+	indexByKey := make(map[string]int)
+	for _, booking := range bookings {
+		if !strings.EqualFold(booking.Frequency, "custom") {
+			result = append(result, booking)
+			continue
+		}
+
+		parsedDates, err := parseBookingCustomDates(booking.CustomDates)
+		if err != nil || len(parsedDates) == 0 {
+			result = append(result, booking)
+			continue
+		}
+
+		noteKey := ""
+		if booking.Notes != nil {
+			noteKey = *booking.Notes
+		}
+		key := strings.Join([]string{
+			booking.ClientID.String(),
+			booking.ServiceID.String(),
+			booking.AddressID.String(),
+			noteKey,
+			strings.Join(parsedDates, ","),
+		}, "|")
+		if idx, ok := indexByKey[key]; ok {
+			representative := &result[idx]
+			existingDates, _ := parseBookingCustomDates(representative.CustomDates)
+			mergedDates := uniqueSortedDates(append(existingDates, parsedDates...))
+			representative.CustomDates = serializeBookingCustomDates(mergedDates)
+			representative.Status = pickBookingStatus(representative.Status, booking.Status)
+			representative.ScheduledDate = earliestDateFromStrings(mergedDates)
+			continue
+		}
+
+		clone := booking
+		clone.CustomDates = serializeBookingCustomDates(parsedDates)
+		clone.ScheduledDate = earliestDateFromStrings(parsedDates)
+		result = append(result, clone)
+		indexByKey[key] = len(result) - 1
+	}
+	return result
 }
 
 func normalizeCancellationReason(reason string) string {
@@ -423,12 +535,9 @@ func CreateBooking(clientID uuid.UUID, req dto.CreateBookingRequest) (*dto.Creat
 			return nil, err
 		}
 
-		// TEMPORARY: skip payment initiation so booking creation can be tested
-		// without triggering Stripe or redirecting the client.
-		paymentResp := &dto.InitiatePaymentResponse{
-			BookingID:     booking.ID.String(),
-			PaymentStatus: "paid",
-			Charged:       true,
+		paymentResp, err := InitiatePaymentForBooking(clientID, booking.ID)
+		if err != nil {
+			return nil, fmt.Errorf("initiating payment: %w", err)
 		}
 		return buildCreateBookingResponse(clientID, booking.ID, paymentResp)
 	}
@@ -470,12 +579,9 @@ func CreateBooking(clientID uuid.UUID, req dto.CreateBookingRequest) (*dto.Creat
 		return nil, fmt.Errorf("creating booking: %w", err)
 	}
 
-	// TEMPORARY: skip payment initiation so booking creation can be tested
-	// without triggering Stripe or redirecting the client.
-	paymentResp := &dto.InitiatePaymentResponse{
-		BookingID:     booking.ID.String(),
-		PaymentStatus: "paid",
-		Charged:       true,
+	paymentResp, err := InitiatePaymentForBooking(clientID, booking.ID)
+	if err != nil {
+		return nil, fmt.Errorf("initiating payment: %w", err)
 	}
 	return buildCreateBookingResponse(clientID, booking.ID, paymentResp)
 }
@@ -546,12 +652,9 @@ func createCustomBookingSeries(clientID uuid.UUID, req dto.CreateBookingRequest,
 	if firstBookingID == uuid.Nil {
 		return nil, errors.New("no custom bookings were created")
 	}
-	// TEMPORARY: skip payment initiation so custom booking creation can be tested
-	// without triggering Stripe or redirecting the client.
-	paymentResp := &dto.InitiatePaymentResponse{
-		BookingID:     firstBookingID.String(),
-		PaymentStatus: "paid",
-		Charged:       true,
+	paymentResp, err := InitiatePaymentForBooking(clientID, firstBookingID)
+	if err != nil {
+		return nil, fmt.Errorf("initiating payment: %w", err)
 	}
 	return buildCreateBookingResponse(clientID, firstBookingID, paymentResp)
 }
@@ -869,17 +972,20 @@ func ListBookings(clientID uuid.UUID, statusFilter string, page, limit int) (*dt
 		return nil, fmt.Errorf("listing bookings: %w", err)
 	}
 
-	items := make([]dto.BookingListItem, 0, len(bookings))
-	for _, booking := range bookings {
+	groupedBookings := collapseCustomBookingRows(bookings)
+	items := make([]dto.BookingListItem, 0, len(groupedBookings))
+	for _, booking := range groupedBookings {
 		serviceName, deutschName, _, _ := getServiceName(booking.ServiceID)
+		customDates, _ := parseBookingCustomDates(booking.CustomDates)
 		items = append(items, dto.BookingListItem{
 			ID:                 booking.ID.String(),
 			ServiceName:        serviceName,
 			DeutschServiceName: deutschName,
-			ScheduledDate:      bookingPrimaryScheduledDate(&booking),
+			ScheduledDate:      bookingPrimaryScheduledDate(booking),
 			ScheduledTime:      booking.ScheduledTime,
 			Status:             booking.Status,
 			TotalPrice:         booking.TotalPrice,
+			CustomDates:        customDates,
 		})
 	}
 
@@ -907,6 +1013,15 @@ func GetBookingDetail(clientID, bookingID uuid.UUID) (*dto.BookingDetailResponse
 	booking, err := getBookingForClient(clientID, bookingID)
 	if err != nil {
 		return nil, err
+	}
+	if strings.EqualFold(booking.Frequency, "custom") {
+		var customGroup []models.Booking
+		if err := database.DB.Where("client_id = ? AND service_id = ? AND address_id = ? AND frequency = ? AND custom_dates = ?", clientID, booking.ServiceID, booking.AddressID, booking.Frequency, booking.CustomDates).Order("scheduled_date asc").Find(&customGroup).Error; err == nil && len(customGroup) > 0 {
+			grouped := collapseCustomBookingRows(customGroup)
+			if len(grouped) > 0 {
+				booking = &grouped[0]
+			}
+		}
 	}
 
 	serviceName, deutschName, deutschDesc, err := getServiceName(booking.ServiceID)
@@ -952,7 +1067,7 @@ func GetBookingDetail(clientID, bookingID uuid.UUID) (*dto.BookingDetailResponse
 			customDates = parsed
 		}
 	}
-	primaryScheduledDate := bookingPrimaryScheduledDate(booking)
+	primaryScheduledDate := bookingPrimaryScheduledDate(*booking)
 
 	return &dto.BookingDetailResponse{
 		ID:                        booking.ID.String(),
@@ -1577,7 +1692,7 @@ func ReviewBooking(clientID, bookingID uuid.UUID, req dto.ReviewBookingRequest) 
 	var existing models.Review
 	if err := database.DB.Where("booking_id = ?", booking.ID).First(&existing).Error; err == nil {
 		return nil, errors.New("booking has already been reviewed")
-	} else if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, err
 	}
 

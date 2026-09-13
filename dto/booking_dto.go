@@ -101,13 +101,14 @@ type ReviewBookingRequest struct {
 }
 
 type BookingListItem struct {
-	ID                 string  `json:"id"`
-	ServiceName        string  `json:"service_name"`
-	DeutschServiceName *string `json:"deutsch_service_name,omitempty"`
-	ScheduledDate      string  `json:"scheduled_date"`
-	ScheduledTime      string  `json:"scheduled_time"`
-	Status             string  `json:"status"`
-	TotalPrice         int64   `json:"total_price"`
+	ID                 string    `json:"id"`
+	ServiceName        string    `json:"service_name"`
+	DeutschServiceName *string   `json:"deutsch_service_name,omitempty"`
+	ScheduledDate      string    `json:"scheduled_date"`
+	ScheduledTime      string    `json:"scheduled_time"`
+	Status             string    `json:"status"`
+	TotalPrice         int64     `json:"total_price"`
+	CustomDates        []string  `json:"custom_dates,omitempty"`
 }
 
 type BookingCleanerSummary struct {
