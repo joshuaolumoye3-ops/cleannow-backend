@@ -1283,14 +1283,14 @@ func queryJobSummaries(cleanerID uuid.UUID, statuses []string, includeFullAddres
 	rawBookings := make([]models.Booking, 0, len(rows))
 	for _, r := range rows {
 		rawBookings = append(rawBookings, models.Booking{
-			ID:           r.BookingID,
-			ClientID:     r.ClientID,
-			ServiceID:    r.ServiceID,
-			AddressID:    r.AddressID,
-			Status:       r.Status,
-			Frequency:    r.Frequency,
-			CustomDates:  r.CustomDates,
-			TotalPrice:   r.TotalPrice,
+			ID:            r.BookingID,
+			ClientID:      r.ClientID,
+			ServiceID:     r.ServiceID,
+			AddressID:     r.AddressID,
+			Status:        r.Status,
+			Frequency:     r.Frequency,
+			CustomDates:   r.CustomDates,
+			TotalPrice:    r.TotalPrice,
 			ScheduledDate: r.ScheduledDate,
 			ScheduledTime: r.ScheduledTime,
 		})
@@ -1384,14 +1384,14 @@ func queryCompletedJobs(cleanerID uuid.UUID, page, limit int) ([]map[string]inte
 	rawBookings := make([]models.Booking, 0, len(rows))
 	for _, r := range rows {
 		rawBookings = append(rawBookings, models.Booking{
-			ID:           r.BookingID,
-			ClientID:     r.ClientID,
-			ServiceID:    r.ServiceID,
-			AddressID:    r.AddressID,
-			Status:       r.Status,
-			Frequency:    r.Frequency,
-			CustomDates:  r.CustomDates,
-			TotalPrice:   r.TotalPrice,
+			ID:            r.BookingID,
+			ClientID:      r.ClientID,
+			ServiceID:     r.ServiceID,
+			AddressID:     r.AddressID,
+			Status:        r.Status,
+			Frequency:     r.Frequency,
+			CustomDates:   r.CustomDates,
+			TotalPrice:    r.TotalPrice,
 			ScheduledDate: r.ScheduledDate,
 			ScheduledTime: r.ScheduledTime,
 		})
