@@ -473,10 +473,10 @@ func GetAvailableJobDetail(bookingID string, cleanerID uuid.UUID) (map[string]in
 			"postal_code":   address.PostalCode,
 			"country":       address.Country,
 		},
-		"extras": extras,
-		"notes":  booking.Notes,
-		"bring_own_supplies": booking.BringOwnSupplies,
-		"session_hours":      booking.SessionHours,
+		"extras":               extras,
+		"notes":                booking.Notes,
+		"bring_own_supplies":   booking.BringOwnSupplies,
+		"session_hours":        booking.SessionHours,
 		"preferred_start_time": booking.ScheduledTime,
 	}, nil
 }
@@ -735,24 +735,24 @@ func GetCleanerJobDetail(bookingID string, cleanerID uuid.UUID) (map[string]inte
 			"postal_code":   address.PostalCode,
 			"country":       address.Country,
 		},
-		"scheduled_date":      booking.ScheduledDate,
-		"scheduled_time":      booking.ScheduledTime,
-		"custom_dates":        customDates,
-		"status":              booking.Status,
-		"notes":               booking.Notes,
-		"extras":              extras,
-		"photos":              photos,
-		"checklist":           checklist,
-		"arrival_timestamp":   booking.ArrivedAt,
-		"start_timestamp":     booking.ArrivedAt,
-		"end_timestamp":       booking.EndedAt,
-		"total_price":         booking.TotalPrice,
-		"estimated_earnings":  estimatedEarnings,
-		"what_you_get":        whatYouGet,
-		"platform_amount":     platformAmount,
-		"platform_percentage": int(math.Round(rate * 100)),
-		"bring_own_supplies":  booking.BringOwnSupplies,
-		"session_hours":       booking.SessionHours,
+		"scheduled_date":       booking.ScheduledDate,
+		"scheduled_time":       booking.ScheduledTime,
+		"custom_dates":         customDates,
+		"status":               booking.Status,
+		"notes":                booking.Notes,
+		"extras":               extras,
+		"photos":               photos,
+		"checklist":            checklist,
+		"arrival_timestamp":    booking.ArrivedAt,
+		"start_timestamp":      booking.ArrivedAt,
+		"end_timestamp":        booking.EndedAt,
+		"total_price":          booking.TotalPrice,
+		"estimated_earnings":   estimatedEarnings,
+		"what_you_get":         whatYouGet,
+		"platform_amount":      platformAmount,
+		"platform_percentage":  int(math.Round(rate * 100)),
+		"bring_own_supplies":   booking.BringOwnSupplies,
+		"session_hours":        booking.SessionHours,
 		"preferred_start_time": booking.ScheduledTime,
 	}, nil
 }
@@ -1257,6 +1257,7 @@ func queryJobSummaries(cleanerID uuid.UUID, statuses []string, includeFullAddres
 		ServiceID          uuid.UUID
 		ClientID           uuid.UUID
 		AddressID          uuid.UUID
+		RecurringSeriesID  *uuid.UUID
 		ServiceName        string
 		DeutschServiceName *string
 		DeutschDescription *string
@@ -1275,7 +1276,7 @@ func queryJobSummaries(cleanerID uuid.UUID, statuses []string, includeFullAddres
 	}
 
 	query := database.DB.Table("bookings").Select(
-		"bookings.id as booking_id, bookings.service_id, bookings.client_id, bookings.address_id, services.name as service_name, services.deutsch_service_name as deutsch_service_name, services.deutsch_description as deutsch_description, bookings.status, bookings.frequency, bookings.custom_dates, bookings.total_price, bookings.scheduled_date, bookings.scheduled_time, addresses.city, addresses.state, addresses.address_line1, addresses.address_line2, addresses.postal_code, addresses.country",
+		"bookings.id as booking_id, bookings.service_id, bookings.client_id, bookings.address_id, bookings.recurring_series_id as recurring_series_id, services.name as service_name, services.deutsch_service_name as deutsch_service_name, services.deutsch_description as deutsch_description, bookings.status, bookings.frequency, bookings.custom_dates, bookings.total_price, bookings.scheduled_date, bookings.scheduled_time, addresses.city, addresses.state, addresses.address_line1, addresses.address_line2, addresses.postal_code, addresses.country",
 	).Joins("JOIN services ON services.id = bookings.service_id").
 		Joins("JOIN addresses ON addresses.id = bookings.address_id").
 		Where("bookings.cleaner_id = ? AND bookings.status IN ?", cleanerID, statuses).
@@ -1293,6 +1294,7 @@ func queryJobSummaries(cleanerID uuid.UUID, statuses []string, includeFullAddres
 			ClientID:      r.ClientID,
 			ServiceID:     r.ServiceID,
 			AddressID:     r.AddressID,
+			RecurringSeriesID: r.RecurringSeriesID,
 			Status:        r.Status,
 			Frequency:     r.Frequency,
 			CustomDates:   r.CustomDates,
@@ -1301,7 +1303,7 @@ func queryJobSummaries(cleanerID uuid.UUID, statuses []string, includeFullAddres
 			ScheduledTime: r.ScheduledTime,
 		})
 	}
-	grouped := collapseCustomBookingRows(rawBookings)
+	grouped := collapseRecurringSeriesRows(rawBookings)
 
 	result := make([]map[string]interface{}, 0, len(grouped))
 	rowByBookingID := make(map[uuid.UUID]row, len(rows))
@@ -1335,6 +1337,7 @@ func queryJobSummaries(cleanerID uuid.UUID, statuses []string, includeFullAddres
 		earnings := int64(float64(booking.TotalPrice) * (1 - rate))
 		result = append(result, map[string]interface{}{
 			"booking_id":                  booking.ID,
+			"recurring_series_id":        booking.RecurringSeriesID,
 			"service_name":                serviceName,
 			"deutsch_service_name":        deutschServiceName,
 			"deutsch_service_description": deutschServiceDescription,
@@ -1356,6 +1359,7 @@ func queryCompletedJobs(cleanerID uuid.UUID, page, limit int) ([]map[string]inte
 		ServiceID          uuid.UUID
 		ClientID           uuid.UUID
 		AddressID          uuid.UUID
+		RecurringSeriesID  *uuid.UUID
 		ServiceName        string
 		DeutschServiceName *string
 		DeutschDescription *string
@@ -1370,7 +1374,7 @@ func queryCompletedJobs(cleanerID uuid.UUID, page, limit int) ([]map[string]inte
 	}
 
 	query := database.DB.Table("bookings").Select(
-		"bookings.id as booking_id, bookings.service_id, bookings.client_id, bookings.address_id, services.name as service_name, services.deutsch_service_name as deutsch_service_name, services.deutsch_description as deutsch_description, bookings.status, bookings.frequency, bookings.custom_dates, bookings.total_price, bookings.scheduled_date, bookings.scheduled_time, addresses.city, addresses.state",
+		"bookings.id as booking_id, bookings.service_id, bookings.client_id, bookings.address_id, bookings.recurring_series_id as recurring_series_id, services.name as service_name, services.deutsch_service_name as deutsch_service_name, services.deutsch_description as deutsch_description, bookings.status, bookings.frequency, bookings.custom_dates, bookings.total_price, bookings.scheduled_date, bookings.scheduled_time, addresses.city, addresses.state",
 	).Joins("JOIN services ON services.id = bookings.service_id").
 		Joins("JOIN addresses ON addresses.id = bookings.address_id").
 		Where("bookings.cleaner_id = ? AND bookings.status IN ?", cleanerID, []string{"COMPLETED", "REVIEWED"}).
@@ -1394,6 +1398,7 @@ func queryCompletedJobs(cleanerID uuid.UUID, page, limit int) ([]map[string]inte
 			ClientID:      r.ClientID,
 			ServiceID:     r.ServiceID,
 			AddressID:     r.AddressID,
+			RecurringSeriesID: r.RecurringSeriesID,
 			Status:        r.Status,
 			Frequency:     r.Frequency,
 			CustomDates:   r.CustomDates,
@@ -1402,7 +1407,7 @@ func queryCompletedJobs(cleanerID uuid.UUID, page, limit int) ([]map[string]inte
 			ScheduledTime: r.ScheduledTime,
 		})
 	}
-	grouped := collapseCustomBookingRows(rawBookings)
+	grouped := collapseRecurringSeriesRows(rawBookings)
 
 	result := make([]map[string]interface{}, 0, len(grouped))
 	rowByBookingID := make(map[uuid.UUID]row, len(rows))
@@ -1426,6 +1431,7 @@ func queryCompletedJobs(cleanerID uuid.UUID, page, limit int) ([]map[string]inte
 		earnings := int64(float64(booking.TotalPrice) * (1 - rate))
 		result = append(result, map[string]interface{}{
 			"booking_id":                  booking.ID,
+			"recurring_series_id":        booking.RecurringSeriesID,
 			"service_name":                serviceName,
 			"deutsch_service_name":        deutschServiceName,
 			"deutsch_service_description": deutschServiceDescription,

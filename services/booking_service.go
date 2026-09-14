@@ -319,6 +319,50 @@ func collapseCustomBookingRows(bookings []models.Booking) []models.Booking {
 	return result
 }
 
+// collapseRecurringSeriesRows groups bookings that belong to the same
+// recurring series into a single representative booking. The representative
+// booking will have `CustomDates` populated with a serialized list of all
+// occurrence dates and `ScheduledDate` set to the earliest occurrence.
+func collapseRecurringSeriesRows(bookings []models.Booking) []models.Booking {
+	if len(bookings) == 0 {
+		return nil
+	}
+
+	result := make([]models.Booking, 0, len(bookings))
+	indexBySeries := make(map[string]int)
+
+	for _, booking := range bookings {
+		if booking.RecurringSeriesID == nil {
+			result = append(result, booking)
+			continue
+		}
+
+		key := booking.RecurringSeriesID.String()
+		// Use bookingPrimaryScheduledDate to get a canonical date string for
+		// both custom and non-custom bookings.
+		dateStr := bookingPrimaryScheduledDate(booking)
+
+		if idx, ok := indexBySeries[key]; ok {
+			rep := &result[idx]
+			// merge dates
+			existingDates, _ := parseBookingCustomDates(rep.CustomDates)
+			merged := uniqueSortedDates(append(existingDates, dateStr))
+			rep.CustomDates = serializeBookingCustomDates(merged)
+			rep.Status = pickBookingStatus(rep.Status, booking.Status)
+			rep.ScheduledDate = earliestDateFromStrings(merged)
+			continue
+		}
+
+		clone := booking
+		// initialize custom dates array with this booking's date
+		clone.CustomDates = serializeBookingCustomDates([]string{dateStr})
+		clone.ScheduledDate = earliestDateFromStrings([]string{dateStr})
+		result = append(result, clone)
+		indexBySeries[key] = len(result) - 1
+	}
+	return result
+}
+
 func normalizeCancellationReason(reason string) string {
 	return strings.TrimSpace(reason)
 }
@@ -567,7 +611,12 @@ func CreateBooking(clientID uuid.UUID, req dto.CreateBookingRequest) (*dto.Creat
 		IsExpress:        isExpress,
 		TotalPrice:       service.BasePrice + extrasTotal + expressSurcharge,
 		BringOwnSupplies: req.BringOwnSupplies,
-		SessionHours:     func() int { if req.SessionHours > 0 { return req.SessionHours }; return 2 }(),
+		SessionHours: func() int {
+			if req.SessionHours > 0 {
+				return req.SessionHours
+			}
+			return 2
+		}(),
 	}
 
 	if err := database.DB.Transaction(func(tx *gorm.DB) error {
@@ -638,7 +687,12 @@ func createCustomBookingSeries(clientID uuid.UUID, req dto.CreateBookingRequest,
 			TotalPrice:       service.BasePrice + extrasTotal,
 			ExpressSurcharge: 0,
 			BringOwnSupplies: req.BringOwnSupplies,
-			SessionHours:     func() int { if req.SessionHours > 0 { return req.SessionHours }; return 2 }(),
+			SessionHours: func() int {
+				if req.SessionHours > 0 {
+					return req.SessionHours
+				}
+				return 2
+			}(),
 		}
 
 		if err := database.DB.Transaction(func(tx *gorm.DB) error {
@@ -1103,22 +1157,22 @@ func GetBookingDetail(clientID, bookingID uuid.UUID) (*dto.BookingDetailResponse
 			CreatedAt:    address.CreatedAt,
 			UpdatedAt:    address.UpdatedAt,
 		},
-		ScheduledDate: primaryScheduledDate,
-		ScheduledTime: booking.ScheduledTime,
-		Frequency:     booking.Frequency,
-		CustomDates:   customDates,
-		Notes:         booking.Notes,
-		BasePrice:     booking.BasePrice,
-		ExtrasTotal:   booking.ExtrasTotal,
-		PromoDiscount: booking.PromoDiscount,
-		TotalPrice:    booking.TotalPrice,
-		Extras:        extras,
-		PaymentID:     paymentID,
-		CleanerID:     cleanerID,
-		Cleaner:       cleanerSummary,
-		BringOwnSupplies: booking.BringOwnSupplies,
+		ScheduledDate:      primaryScheduledDate,
+		ScheduledTime:      booking.ScheduledTime,
+		Frequency:          booking.Frequency,
+		CustomDates:        customDates,
+		Notes:              booking.Notes,
+		BasePrice:          booking.BasePrice,
+		ExtrasTotal:        booking.ExtrasTotal,
+		PromoDiscount:      booking.PromoDiscount,
+		TotalPrice:         booking.TotalPrice,
+		Extras:             extras,
+		PaymentID:          paymentID,
+		CleanerID:          cleanerID,
+		Cleaner:            cleanerSummary,
+		BringOwnSupplies:   booking.BringOwnSupplies,
 		PreferredStartTime: booking.ScheduledTime,
-		SessionHours: booking.SessionHours,
+		SessionHours:       booking.SessionHours,
 	}, nil
 }
 

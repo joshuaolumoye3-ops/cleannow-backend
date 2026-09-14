@@ -39,9 +39,9 @@ type Booking struct {
 	IsExpress        bool  `gorm:"default:false" json:"is_express"`
 	TotalPrice       int64 `gorm:"not null" json:"total_price"`
 	// Whether the cleaner will bring supplies/equipment for this booking.
-	BringOwnSupplies bool  `gorm:"default:true" json:"bring_own_supplies"`
+	BringOwnSupplies bool `gorm:"default:true" json:"bring_own_supplies"`
 	// Number of hours requested for this session (client-provided estimate).
-	SessionHours     int   `gorm:"default:2" json:"session_hours"`
+	SessionHours int `gorm:"default:2" json:"session_hours"`
 	// PlatformCommissionAmount / CleanerNetAmount are snapshotted once,
 	// permanently, at the moment the client approves the completed job
 	// (ApproveBookingCompletion, when payment is actually captured) — the
