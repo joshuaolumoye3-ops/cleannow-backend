@@ -475,6 +475,9 @@ func GetAvailableJobDetail(bookingID string, cleanerID uuid.UUID) (map[string]in
 		},
 		"extras": extras,
 		"notes":  booking.Notes,
+		"bring_own_supplies": booking.BringOwnSupplies,
+		"session_hours":      booking.SessionHours,
+		"preferred_start_time": booking.ScheduledTime,
 	}, nil
 }
 
