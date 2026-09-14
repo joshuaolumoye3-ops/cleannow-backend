@@ -31,6 +31,11 @@ type CreateBookingRequest struct {
 	// the automatic charge. Only 24 (the night before) or 2 (last-minute)
 	// are accepted; defaults to 24 when omitted.
 	AutoFundLeadHours int `json:"auto_fund_lead_hours" binding:"omitempty,oneof=2 24"`
+	// New optional flags supplied by the client
+	BringOwnSupplies   bool   `json:"bring_own_supplies"`
+	PreferredTime      string `json:"preferred_time" binding:"omitempty,len=5"`
+	PreferredStartTime string `json:"preferred_start_time" binding:"omitempty,len=5"`
+	SessionHours       int    `json:"session_hours" binding:"omitempty,min=1,max=24"`
 }
 
 type BookingExtraRequest struct {
@@ -143,6 +148,10 @@ type BookingDetailResponse struct {
 	CleanerID *string `json:"cleaner_id,omitempty"`
 	// Always present once a cleaner is matched; nil (→ omitted) while unassigned.
 	Cleaner *BookingCleanerSummary `json:"cleaner,omitempty"`
+	// New fields surfaced to clients
+	BringOwnSupplies   bool   `json:"bring_own_supplies,omitempty"`
+	PreferredStartTime string `json:"preferred_start_time,omitempty"`
+	SessionHours       int    `json:"session_hours,omitempty"`
 }
 
 type BookingExtraResponse struct {

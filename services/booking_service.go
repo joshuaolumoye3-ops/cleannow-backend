@@ -506,6 +506,15 @@ func CreateBooking(clientID uuid.UUID, req dto.CreateBookingRequest) (*dto.Creat
 			leadHours = 24
 		}
 
+		// Preferred time for the series: prefer explicit preferred_time/start_time
+		preferredTimeVal := req.PreferredTime
+		if strings.TrimSpace(preferredTimeVal) == "" {
+			preferredTimeVal = req.PreferredStartTime
+		}
+		if strings.TrimSpace(preferredTimeVal) == "" {
+			preferredTimeVal = req.ScheduledTime
+		}
+
 		series := &models.RecurringSeries{
 			ClientID:           clientID,
 			ServiceID:          serviceID,
@@ -513,7 +522,7 @@ func CreateBooking(clientID uuid.UUID, req dto.CreateBookingRequest) (*dto.Creat
 			Frequency:          req.Frequency,
 			DayOfWeek:          resolveRecurringDayOfWeek(req, scheduledDate),
 			SecondDayOfWeek:    req.SecondDayOfWeek,
-			PreferredTime:      req.ScheduledTime,
+			PreferredTime:      preferredTimeVal,
 			ExtrasSnapshot:     extrasSnapshot,
 			Status:             models.RecurringSeriesStatusActive,
 			NextGenerationDate: scheduledDate,
@@ -535,14 +544,11 @@ func CreateBooking(clientID uuid.UUID, req dto.CreateBookingRequest) (*dto.Creat
 			return nil, err
 		}
 
-		if err := TransitionBookingStatus(database.DB, &booking, string(dto.BookingStatusPaymentHeld), "test mode: payment bypassed for booking creation", "system"); err != nil {
-			return nil, fmt.Errorf("marking test booking as paid: %w", err)
+		paymentResp, err := InitiatePaymentForBooking(clientID, booking.ID)
+		if err != nil {
+			return nil, fmt.Errorf("initiating payment: %w", err)
 		}
-		return buildCreateBookingResponse(clientID, booking.ID, &dto.InitiatePaymentResponse{
-			BookingID:     booking.ID.String(),
-			PaymentStatus: "paid",
-			Charged:       true,
-		})
+		return buildCreateBookingResponse(clientID, booking.ID, paymentResp)
 	}
 
 	booking := &models.Booking{
@@ -560,6 +566,8 @@ func CreateBooking(clientID uuid.UUID, req dto.CreateBookingRequest) (*dto.Creat
 		ExpressSurcharge: expressSurcharge,
 		IsExpress:        isExpress,
 		TotalPrice:       service.BasePrice + extrasTotal + expressSurcharge,
+		BringOwnSupplies: req.BringOwnSupplies,
+		SessionHours:     func() int { if req.SessionHours > 0 { return req.SessionHours }; return 2 }(),
 	}
 
 	if err := database.DB.Transaction(func(tx *gorm.DB) error {
@@ -577,19 +585,16 @@ func CreateBooking(clientID uuid.UUID, req dto.CreateBookingRequest) (*dto.Creat
 		if err := TransitionBookingStatus(tx, booking, string(dto.BookingStatusDraft), "initial draft booking created", "client"); err != nil {
 			return err
 		}
-		if err := TransitionBookingStatus(tx, booking, string(dto.BookingStatusPaymentHeld), "test mode: payment bypassed for booking creation", "system"); err != nil {
-			return err
-		}
 		return nil
 	}); err != nil {
 		return nil, fmt.Errorf("creating booking: %w", err)
 	}
 
-	return buildCreateBookingResponse(clientID, booking.ID, &dto.InitiatePaymentResponse{
-		BookingID:     booking.ID.String(),
-		PaymentStatus: "paid",
-		Charged:       true,
-	})
+	paymentResp, err := InitiatePaymentForBooking(clientID, booking.ID)
+	if err != nil {
+		return nil, fmt.Errorf("initiating payment: %w", err)
+	}
+	return buildCreateBookingResponse(clientID, booking.ID, paymentResp)
 }
 
 // buildCreateBookingResponse loads the fresh booking detail and folds in the
@@ -632,6 +637,8 @@ func createCustomBookingSeries(clientID uuid.UUID, req dto.CreateBookingRequest,
 			PromoDiscount:    0,
 			TotalPrice:       service.BasePrice + extrasTotal,
 			ExpressSurcharge: 0,
+			BringOwnSupplies: req.BringOwnSupplies,
+			SessionHours:     func() int { if req.SessionHours > 0 { return req.SessionHours }; return 2 }(),
 		}
 
 		if err := database.DB.Transaction(func(tx *gorm.DB) error {
@@ -647,9 +654,6 @@ func createCustomBookingSeries(clientID uuid.UUID, req dto.CreateBookingRequest,
 			if err := TransitionBookingStatus(tx, booking, string(dto.BookingStatusDraft), "custom booking created", "client"); err != nil {
 				return err
 			}
-			if err := TransitionBookingStatus(tx, booking, string(dto.BookingStatusPaymentHeld), "test mode: payment bypassed for custom booking creation", "system"); err != nil {
-				return err
-			}
 			return nil
 		}); err != nil {
 			return nil, fmt.Errorf("creating custom booking: %w", err)
@@ -661,11 +665,11 @@ func createCustomBookingSeries(clientID uuid.UUID, req dto.CreateBookingRequest,
 	if firstBookingID == uuid.Nil {
 		return nil, errors.New("no custom bookings were created")
 	}
-	return buildCreateBookingResponse(clientID, firstBookingID, &dto.InitiatePaymentResponse{
-		BookingID:     firstBookingID.String(),
-		PaymentStatus: "paid",
-		Charged:       true,
-	})
+	paymentResp, err := InitiatePaymentForBooking(clientID, firstBookingID)
+	if err != nil {
+		return nil, fmt.Errorf("initiating payment: %w", err)
+	}
+	return buildCreateBookingResponse(clientID, firstBookingID, paymentResp)
 }
 
 func buildCreateBookingResponse(clientID, bookingID uuid.UUID, paymentResp *dto.InitiatePaymentResponse) (*dto.CreateBookingResponse, error) {
@@ -1112,6 +1116,9 @@ func GetBookingDetail(clientID, bookingID uuid.UUID) (*dto.BookingDetailResponse
 		PaymentID:     paymentID,
 		CleanerID:     cleanerID,
 		Cleaner:       cleanerSummary,
+		BringOwnSupplies: booking.BringOwnSupplies,
+		PreferredStartTime: booking.ScheduledTime,
+		SessionHours: booking.SessionHours,
 	}, nil
 }
 
