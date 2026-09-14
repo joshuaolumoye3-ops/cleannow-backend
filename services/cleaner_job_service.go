@@ -749,6 +749,8 @@ func GetCleanerJobDetail(bookingID string, cleanerID uuid.UUID) (map[string]inte
 		"platform_amount":     platformAmount,
 		"platform_percentage": int(math.Round(rate * 100)),
 		"bring_own_supplies":  booking.BringOwnSupplies,
+		"session_hours":       booking.SessionHours,
+		"preferred_start_time": booking.ScheduledTime,
 	}, nil
 }
 
