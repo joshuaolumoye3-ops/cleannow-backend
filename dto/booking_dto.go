@@ -152,8 +152,12 @@ type BookingDetailResponse struct {
 	CleanerID *string `json:"cleaner_id,omitempty"`
 	// Always present once a cleaner is matched; nil (→ omitted) while unassigned.
 	Cleaner *BookingCleanerSummary `json:"cleaner,omitempty"`
-	// New fields surfaced to clients
-	BringOwnSupplies   bool   `json:"bring_own_supplies,omitempty"`
+	// Auto-fund metadata for recurring bookings. The client sees this in the
+	// booking detail when a future date is still unpaid and will be charged
+	// automatically before the cleaning starts.
+	AutoFundEnabled   bool  `json:"auto_fund_enabled,omitempty"`
+	AutoFundLeadHours int   `json:"auto_fund_lead_hours,omitempty"`
+	BringOwnSupplies  bool  `json:"bring_own_supplies,omitempty"`
 	PreferredStartTime string `json:"preferred_start_time,omitempty"`
 	SessionHours       int    `json:"session_hours,omitempty"`
 }

@@ -1088,7 +1088,6 @@ func GetBookingDetail(clientID, bookingID uuid.UUID) (*dto.BookingDetailResponse
 	if strings.EqualFold(booking.Frequency, "custom") {
 		var customGroup []models.Booking
 		if err := database.DB.Where("client_id = ? AND service_id = ? AND address_id = ? AND frequency = ? AND custom_dates = ?", clientID, booking.ServiceID, booking.AddressID, booking.Frequency, booking.CustomDates).Order("scheduled_date asc").Find(&customGroup).Error; err == nil && len(customGroup) > 0 {
-			// Build occurrences from the concrete bookings
 			for _, b := range customGroup {
 				customOccurrences = append(customOccurrences, dto.CustomDateStatus{
 					BookingID:     b.ID.String(),
@@ -1097,11 +1096,6 @@ func GetBookingDetail(clientID, bookingID uuid.UUID) (*dto.BookingDetailResponse
 					DisplayStatus: recurringOccurrenceDisplayStatus(b.Status),
 					Paid:          bookingOccurrencePaidState(b.Status, b.PaymentID),
 				})
-			}
-			// Keep the representative (collapsed) booking for the top-level fields
-			grouped := collapseCustomBookingRows(customGroup)
-			if len(grouped) > 0 {
-				booking = &grouped[0]
 			}
 		}
 	}
@@ -1127,6 +1121,16 @@ func GetBookingDetail(clientID, bookingID uuid.UUID) (*dto.BookingDetailResponse
 		paymentID = &id
 	}
 
+	autoFundEnabled := false
+	autoFundLeadHours := 0
+	if booking.RecurringSeriesID != nil {
+		var series models.RecurringSeries
+		if err := database.DB.First(&series, "id = ?", *booking.RecurringSeriesID).Error; err == nil {
+			autoFundEnabled = series.AutoFundEnabled
+			autoFundLeadHours = series.AutoFundLeadHours
+		}
+	}
+
 	var cleanerID *string
 	var cleanerSummary *dto.BookingCleanerSummary
 	if booking.CleanerID != nil {
@@ -1149,8 +1153,6 @@ func GetBookingDetail(clientID, bookingID uuid.UUID) (*dto.BookingDetailResponse
 			customDates = parsed
 		}
 	}
-	primaryScheduledDate := bookingPrimaryScheduledDate(*booking)
-
 	return &dto.BookingDetailResponse{
 		ID:                        booking.ID.String(),
 		Status:                    booking.Status,
@@ -1172,7 +1174,7 @@ func GetBookingDetail(clientID, bookingID uuid.UUID) (*dto.BookingDetailResponse
 			CreatedAt:    address.CreatedAt,
 			UpdatedAt:    address.UpdatedAt,
 		},
-		ScheduledDate:      primaryScheduledDate,
+		ScheduledDate:      booking.ScheduledDate.Format("2006-01-02"),
 		ScheduledTime:      booking.ScheduledTime,
 		Frequency:          booking.Frequency,
 		CustomDates:        customDates,
@@ -1186,6 +1188,8 @@ func GetBookingDetail(clientID, bookingID uuid.UUID) (*dto.BookingDetailResponse
 		PaymentID:          paymentID,
 		CleanerID:          cleanerID,
 		Cleaner:            cleanerSummary,
+		AutoFundEnabled:    autoFundEnabled,
+		AutoFundLeadHours:  autoFundLeadHours,
 		BringOwnSupplies:   booking.BringOwnSupplies,
 		PreferredStartTime: booking.ScheduledTime,
 		SessionHours:       booking.SessionHours,
