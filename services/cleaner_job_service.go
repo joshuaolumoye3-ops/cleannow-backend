@@ -718,6 +718,21 @@ func GetCleanerJobDetail(bookingID string, cleanerID uuid.UUID) (map[string]inte
 	estimatedEarnings := whatYouGet
 
 	customDates, _ := parseBookingCustomDates(booking.CustomDates)
+	// For cleaner UI show per-date occurrences (booking_id, status, display_status)
+	var customDateOccurrences []map[string]interface{}
+	if booking.Frequency == "custom" {
+		var customGroup []models.Booking
+		if err := database.DB.Where("client_id = ? AND service_id = ? AND address_id = ? AND frequency = ? AND custom_dates = ?", booking.ClientID, booking.ServiceID, booking.AddressID, booking.Frequency, booking.CustomDates).Order("scheduled_date asc").Find(&customGroup).Error; err == nil && len(customGroup) > 0 {
+			for _, b := range customGroup {
+				customDateOccurrences = append(customDateOccurrences, map[string]interface{}{
+					"booking_id":     b.ID,
+					"scheduled_date": b.ScheduledDate.Format("2006-01-02"),
+					"status":         b.Status,
+					"display_status": recurringOccurrenceDisplayStatus(b.Status),
+				})
+			}
+		}
+	}
 	return map[string]interface{}{
 		"booking_id":          booking.ID,
 		"recurring_series_id": booking.RecurringSeriesID,
@@ -738,6 +753,7 @@ func GetCleanerJobDetail(bookingID string, cleanerID uuid.UUID) (map[string]inte
 		"scheduled_date":       booking.ScheduledDate,
 		"scheduled_time":       booking.ScheduledTime,
 		"custom_dates":         customDates,
+		"custom_date_occurrences": customDateOccurrences,
 		"status":               booking.Status,
 		"notes":                booking.Notes,
 		"extras":               extras,

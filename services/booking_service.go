@@ -588,10 +588,9 @@ func CreateBooking(clientID uuid.UUID, req dto.CreateBookingRequest) (*dto.Creat
 			return nil, err
 		}
 
-		// For testing: simulate immediate payment so creation doesn't call external payment flows.
-		paymentResp, err := SimulateImmediatePayment(clientID, booking.ID)
+		paymentResp, err := InitiatePaymentForBooking(clientID, booking.ID)
 		if err != nil {
-			return nil, fmt.Errorf("simulating payment: %w", err)
+			return nil, fmt.Errorf("initiating payment: %w", err)
 		}
 		return buildCreateBookingResponse(clientID, booking.ID, paymentResp)
 	}
@@ -640,10 +639,9 @@ func CreateBooking(clientID uuid.UUID, req dto.CreateBookingRequest) (*dto.Creat
 		return nil, fmt.Errorf("creating booking: %w", err)
 	}
 
-	// For testing: simulate immediate payment so creation doesn't call external payment flows.
-	paymentResp, err := SimulateImmediatePayment(clientID, booking.ID)
+	paymentResp, err := InitiatePaymentForBooking(clientID, booking.ID)
 	if err != nil {
-		return nil, fmt.Errorf("simulating payment: %w", err)
+		return nil, fmt.Errorf("initiating payment: %w", err)
 	}
 	return buildCreateBookingResponse(clientID, booking.ID, paymentResp)
 }
@@ -721,10 +719,9 @@ func createCustomBookingSeries(clientID uuid.UUID, req dto.CreateBookingRequest,
 	if firstBookingID == uuid.Nil {
 		return nil, errors.New("no custom bookings were created")
 	}
-	// For testing: simulate immediate payment so creation doesn't call external payment flows.
-	paymentResp, err := SimulateImmediatePayment(clientID, firstBookingID)
+	paymentResp, err := InitiatePaymentForBooking(clientID, firstBookingID)
 	if err != nil {
-		return nil, fmt.Errorf("simulating payment: %w", err)
+		return nil, fmt.Errorf("initiating payment: %w", err)
 	}
 	return buildCreateBookingResponse(clientID, firstBookingID, paymentResp)
 }
@@ -1084,9 +1081,23 @@ func GetBookingDetail(clientID, bookingID uuid.UUID) (*dto.BookingDetailResponse
 	if err != nil {
 		return nil, err
 	}
+	// For custom-frequency bookings, preserve the logical grouping but also
+	// surface per-date booking occurrences so the UI can show which dates
+	// are paid vs awaiting payment.
+	var customOccurrences []dto.CustomDateStatus
 	if strings.EqualFold(booking.Frequency, "custom") {
 		var customGroup []models.Booking
 		if err := database.DB.Where("client_id = ? AND service_id = ? AND address_id = ? AND frequency = ? AND custom_dates = ?", clientID, booking.ServiceID, booking.AddressID, booking.Frequency, booking.CustomDates).Order("scheduled_date asc").Find(&customGroup).Error; err == nil && len(customGroup) > 0 {
+			// Build occurrences from the concrete bookings
+			for _, b := range customGroup {
+				customOccurrences = append(customOccurrences, dto.CustomDateStatus{
+					BookingID:     b.ID.String(),
+					Date:          b.ScheduledDate.Format("2006-01-02"),
+					Status:        b.Status,
+					DisplayStatus: recurringOccurrenceDisplayStatus(b.Status),
+				})
+			}
+			// Keep the representative (collapsed) booking for the top-level fields
 			grouped := collapseCustomBookingRows(customGroup)
 			if len(grouped) > 0 {
 				booking = &grouped[0]
@@ -1164,6 +1175,7 @@ func GetBookingDetail(clientID, bookingID uuid.UUID) (*dto.BookingDetailResponse
 		ScheduledTime:      booking.ScheduledTime,
 		Frequency:          booking.Frequency,
 		CustomDates:        customDates,
+		CustomDateStatuses: customOccurrences,
 		Notes:              booking.Notes,
 		BasePrice:          booking.BasePrice,
 		ExtrasTotal:        booking.ExtrasTotal,

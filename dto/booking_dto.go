@@ -137,6 +137,10 @@ type BookingDetailResponse struct {
 	ScheduledTime             string                 `json:"scheduled_time"`
 	Frequency                 string                 `json:"frequency"`
 	CustomDates               []string               `json:"custom_dates,omitempty"`
+	// CustomDateStatuses lists each date in a custom booking series along
+	// with the underlying booking id and a small display status so clients
+	// and cleaners can show per-occurrence payment/state information.
+	CustomDateStatuses        []CustomDateStatus     `json:"custom_date_statuses,omitempty"`
 	Notes                     *string                `json:"notes,omitempty"`
 	BasePrice                 int64                  `json:"base_price"`
 	ExtrasTotal               int64                  `json:"extras_total"`
@@ -152,6 +156,13 @@ type BookingDetailResponse struct {
 	BringOwnSupplies   bool   `json:"bring_own_supplies,omitempty"`
 	PreferredStartTime string `json:"preferred_start_time,omitempty"`
 	SessionHours       int    `json:"session_hours,omitempty"`
+}
+
+type CustomDateStatus struct {
+	BookingID     string `json:"booking_id"`
+	Date          string `json:"date"`
+	Status        string `json:"status"`
+	DisplayStatus string `json:"display_status"`
 }
 
 type BookingExtraResponse struct {
