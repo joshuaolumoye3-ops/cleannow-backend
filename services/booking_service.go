@@ -414,6 +414,9 @@ func resolveBookingAutoFundSettings(req dto.CreateBookingRequest, fallbackLeadHo
 	if !req.AutoFundEnabled {
 		return false, 0
 	}
+	if !isRecurringAutoFundEligibleFrequency(req.Frequency) {
+		return false, 0
+	}
 
 	leadHours := req.AutoFundLeadHours
 	if leadHours == 0 {
@@ -425,6 +428,15 @@ func resolveBookingAutoFundSettings(req dto.CreateBookingRequest, fallbackLeadHo
 	}
 
 	return true, leadHours
+}
+
+func isRecurringAutoFundEligibleFrequency(frequency string) bool {
+	switch strings.ToLower(strings.TrimSpace(frequency)) {
+	case "weekly", "biweekly", "bi_weekly", "monthly":
+		return true
+	default:
+		return false
+	}
 }
 
 func validateBookingSchedule(scheduledDate time.Time, scheduledTime string, settings *models.PlatformSettings) error {

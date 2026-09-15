@@ -86,7 +86,7 @@ func processDueAutoFundBookings() error {
 		string(dto.BookingStatusPaymentFailed),
 	}
 	if err := database.DB.
-		Where("auto_fund_enabled = ? AND status IN ?", true, statusSet).
+		Where("auto_fund_enabled = ? AND status IN ? AND frequency IN ?", true, statusSet, []string{"weekly", "biweekly", "bi_weekly", "monthly"}).
 		Find(&bookings).Error; err != nil {
 		return fmt.Errorf("querying due auto-fund bookings: %w", err)
 	}

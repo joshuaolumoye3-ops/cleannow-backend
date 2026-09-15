@@ -97,12 +97,20 @@ func TestBookingOccurrencePaidState(t *testing.T) {
 }
 
 func TestResolveBookingAutoFundSettings(t *testing.T) {
-	enabled, leadHours := resolveBookingAutoFundSettings(dto.CreateBookingRequest{AutoFundEnabled: true, AutoFundLeadHours: 2}, 24)
+	enabled, leadHours := resolveBookingAutoFundSettings(dto.CreateBookingRequest{Frequency: "weekly", AutoFundEnabled: true, AutoFundLeadHours: 2}, 24)
 	if !enabled {
-		t.Fatal("auto fund should be enabled when requested")
+		t.Fatal("auto fund should be enabled for recurring frequencies")
 	}
 	if leadHours != 2 {
 		t.Fatalf("lead hours = %d, want 2", leadHours)
+	}
+
+	enabled, leadHours = resolveBookingAutoFundSettings(dto.CreateBookingRequest{Frequency: "custom", AutoFundEnabled: true, AutoFundLeadHours: 2}, 24)
+	if enabled {
+		t.Fatal("custom bookings must not use auto-fund")
+	}
+	if leadHours != 0 {
+		t.Fatalf("custom lead hours = %d, want 0", leadHours)
 	}
 
 	enabled, leadHours = resolveBookingAutoFundSettings(dto.CreateBookingRequest{}, 24)
