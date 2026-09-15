@@ -96,6 +96,24 @@ func TestBookingOccurrencePaidState(t *testing.T) {
 	}
 }
 
+func TestResolveBookingAutoFundSettings(t *testing.T) {
+	enabled, leadHours := resolveBookingAutoFundSettings(dto.CreateBookingRequest{AutoFundEnabled: true, AutoFundLeadHours: 2}, 24)
+	if !enabled {
+		t.Fatal("auto fund should be enabled when requested")
+	}
+	if leadHours != 2 {
+		t.Fatalf("lead hours = %d, want 2", leadHours)
+	}
+
+	enabled, leadHours = resolveBookingAutoFundSettings(dto.CreateBookingRequest{}, 24)
+	if enabled {
+		t.Fatal("auto fund should stay off when not requested")
+	}
+	if leadHours != 0 {
+		t.Fatalf("disabled lead hours = %d, want 0", leadHours)
+	}
+}
+
 func TestBookingStatusAfterReview(t *testing.T) {
 	tests := []struct {
 		name   string

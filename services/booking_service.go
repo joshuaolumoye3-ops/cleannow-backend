@@ -410,6 +410,23 @@ func normalizeBookingExtras(extras []dto.BookingExtraRequest) []dto.BookingExtra
 //     never subject to an hours-based lead time, only max_advance_days.
 //   - max_advance_days: the scheduled date cannot be further out than this
 //     many days from today, checked regardless of same-day status.
+func resolveBookingAutoFundSettings(req dto.CreateBookingRequest, fallbackLeadHours int) (bool, int) {
+	if !req.AutoFundEnabled {
+		return false, 0
+	}
+
+	leadHours := req.AutoFundLeadHours
+	if leadHours == 0 {
+		if fallbackLeadHours > 0 {
+			leadHours = fallbackLeadHours
+		} else {
+			leadHours = 24
+		}
+	}
+
+	return true, leadHours
+}
+
 func validateBookingSchedule(scheduledDate time.Time, scheduledTime string, settings *models.PlatformSettings) error {
 	timeOfDay, err := time.Parse("15:04", strings.TrimSpace(scheduledTime))
 	if err != nil {
@@ -595,6 +612,8 @@ func CreateBooking(clientID uuid.UUID, req dto.CreateBookingRequest) (*dto.Creat
 		return buildCreateBookingResponse(clientID, booking.ID, paymentResp)
 	}
 
+	autoFundEnabled, autoFundLeadHours := resolveBookingAutoFundSettings(req, 24)
+
 	booking := &models.Booking{
 		ClientID:         clientID,
 		ServiceID:        serviceID,
@@ -610,6 +629,8 @@ func CreateBooking(clientID uuid.UUID, req dto.CreateBookingRequest) (*dto.Creat
 		ExpressSurcharge: expressSurcharge,
 		IsExpress:        isExpress,
 		TotalPrice:       service.BasePrice + extrasTotal + expressSurcharge,
+		AutoFundEnabled:  autoFundEnabled,
+		AutoFundLeadHours: autoFundLeadHours,
 		BringOwnSupplies: req.BringOwnSupplies,
 		SessionHours: func() int {
 			if req.SessionHours > 0 {
@@ -671,22 +692,26 @@ func createCustomBookingSeries(clientID uuid.UUID, req dto.CreateBookingRequest,
 			return nil, err
 		}
 
+		autoFundEnabled, autoFundLeadHours := resolveBookingAutoFundSettings(req, 24)
+
 		booking := &models.Booking{
-			ClientID:         clientID,
-			ServiceID:        serviceID,
-			AddressID:        addressID,
-			Status:           string(dto.BookingStatusDraft),
-			ScheduledDate:    selectedDate,
-			ScheduledTime:    req.ScheduledTime,
-			Frequency:        "custom",
-			CustomDates:      serializeBookingCustomDates(customDateStrings),
-			Notes:            req.Notes,
-			BasePrice:        service.BasePrice,
-			ExtrasTotal:      extrasTotal,
-			PromoDiscount:    0,
-			TotalPrice:       service.BasePrice + extrasTotal,
-			ExpressSurcharge: 0,
-			BringOwnSupplies: req.BringOwnSupplies,
+			ClientID:           clientID,
+			ServiceID:          serviceID,
+			AddressID:          addressID,
+			Status:             string(dto.BookingStatusDraft),
+			ScheduledDate:      selectedDate,
+			ScheduledTime:      req.ScheduledTime,
+			Frequency:          "custom",
+			CustomDates:        serializeBookingCustomDates(customDateStrings),
+			Notes:              req.Notes,
+			BasePrice:          service.BasePrice,
+			ExtrasTotal:        extrasTotal,
+			PromoDiscount:      0,
+			TotalPrice:         service.BasePrice + extrasTotal,
+			ExpressSurcharge:   0,
+			AutoFundEnabled:    autoFundEnabled,
+			AutoFundLeadHours:  autoFundLeadHours,
+			BringOwnSupplies:   req.BringOwnSupplies,
 			SessionHours: func() int {
 				if req.SessionHours > 0 {
 					return req.SessionHours
