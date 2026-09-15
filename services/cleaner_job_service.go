@@ -729,6 +729,7 @@ func GetCleanerJobDetail(bookingID string, cleanerID uuid.UUID) (map[string]inte
 					"scheduled_date": b.ScheduledDate.Format("2006-01-02"),
 					"status":         b.Status,
 					"display_status": recurringOccurrenceDisplayStatus(b.Status),
+					"paid":           bookingOccurrencePaidState(b.Status, b.PaymentID),
 				})
 			}
 		}
@@ -750,26 +751,26 @@ func GetCleanerJobDetail(bookingID string, cleanerID uuid.UUID) (map[string]inte
 			"postal_code":   address.PostalCode,
 			"country":       address.Country,
 		},
-		"scheduled_date":       booking.ScheduledDate,
-		"scheduled_time":       booking.ScheduledTime,
-		"custom_dates":         customDates,
+		"scheduled_date":          booking.ScheduledDate,
+		"scheduled_time":          booking.ScheduledTime,
+		"custom_dates":            customDates,
 		"custom_date_occurrences": customDateOccurrences,
-		"status":               booking.Status,
-		"notes":                booking.Notes,
-		"extras":               extras,
-		"photos":               photos,
-		"checklist":            checklist,
-		"arrival_timestamp":    booking.ArrivedAt,
-		"start_timestamp":      booking.ArrivedAt,
-		"end_timestamp":        booking.EndedAt,
-		"total_price":          booking.TotalPrice,
-		"estimated_earnings":   estimatedEarnings,
-		"what_you_get":         whatYouGet,
-		"platform_amount":      platformAmount,
-		"platform_percentage":  int(math.Round(rate * 100)),
-		"bring_own_supplies":   booking.BringOwnSupplies,
-		"session_hours":        booking.SessionHours,
-		"preferred_start_time": booking.ScheduledTime,
+		"status":                  booking.Status,
+		"notes":                   booking.Notes,
+		"extras":                  extras,
+		"photos":                  photos,
+		"checklist":               checklist,
+		"arrival_timestamp":       booking.ArrivedAt,
+		"start_timestamp":         booking.ArrivedAt,
+		"end_timestamp":           booking.EndedAt,
+		"total_price":             booking.TotalPrice,
+		"estimated_earnings":      estimatedEarnings,
+		"what_you_get":            whatYouGet,
+		"platform_amount":         platformAmount,
+		"platform_percentage":     int(math.Round(rate * 100)),
+		"bring_own_supplies":      booking.BringOwnSupplies,
+		"session_hours":           booking.SessionHours,
+		"preferred_start_time":    booking.ScheduledTime,
 	}, nil
 }
 
@@ -837,6 +838,19 @@ func GetCleanerRecurringTimeline(seriesID string, cleanerID uuid.UUID) (map[stri
 // timeline UI — deliberately optimistic/neutral wording for not-yet-funded
 // slots ("awaiting payment") rather than anything alarming, since it's
 // completely normal for the next occurrence to sit unfunded for a while.
+func bookingOccurrencePaidState(status string, paymentID *uuid.UUID) bool {
+	if paymentID != nil {
+		return true
+	}
+
+	switch strings.ToUpper(strings.TrimSpace(status)) {
+	case string(dto.BookingStatusPaymentHeld), string(dto.BookingStatusMatching), string(dto.BookingStatusNotified), string(dto.BookingStatusConfirmed), string(dto.BookingStatusOnTheWay), string(dto.BookingStatusInProgress), string(dto.BookingStatusReviewing), string(dto.BookingStatusDisputed), string(dto.BookingStatusCompleted), string(dto.BookingStatusReviewed):
+		return true
+	default:
+		return false
+	}
+}
+
 func recurringOccurrenceDisplayStatus(status string) string {
 	switch status {
 	case string(dto.BookingStatusCompleted), string(dto.BookingStatusReviewed):

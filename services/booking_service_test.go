@@ -79,6 +79,23 @@ func TestNormalizeBookingExtras(t *testing.T) {
 	})
 }
 
+func TestBookingOccurrencePaidState(t *testing.T) {
+	paidPaymentID := uuid.New()
+
+	if !bookingOccurrencePaidState(string(dto.BookingStatusPaymentHeld), nil) {
+		t.Fatal("PaymentHeld booking should count as paid")
+	}
+	if !bookingOccurrencePaidState(string(dto.BookingStatusPendingPayment), &paidPaymentID) {
+		t.Fatal("A booking with a payment record should count as paid even if status is still pending")
+	}
+	if bookingOccurrencePaidState(string(dto.BookingStatusDraft), nil) {
+		t.Fatal("Draft booking should remain unpaid")
+	}
+	if bookingOccurrencePaidState(string(dto.BookingStatusPendingPayment), nil) {
+		t.Fatal("Pending payment booking should not be treated as paid")
+	}
+}
+
 func TestBookingStatusAfterReview(t *testing.T) {
 	tests := []struct {
 		name   string

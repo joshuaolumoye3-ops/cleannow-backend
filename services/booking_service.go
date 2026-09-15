@@ -1095,6 +1095,7 @@ func GetBookingDetail(clientID, bookingID uuid.UUID) (*dto.BookingDetailResponse
 					Date:          b.ScheduledDate.Format("2006-01-02"),
 					Status:        b.Status,
 					DisplayStatus: recurringOccurrenceDisplayStatus(b.Status),
+					Paid:          bookingOccurrencePaidState(b.Status, b.PaymentID),
 				})
 			}
 			// Keep the representative (collapsed) booking for the top-level fields

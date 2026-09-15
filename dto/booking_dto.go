@@ -127,27 +127,27 @@ type BookingCleanerSummary struct {
 }
 
 type BookingDetailResponse struct {
-	ID                        string                 `json:"id"`
-	Status                    string                 `json:"status"`
-	ServiceName               string                 `json:"service_name"`
-	DeutschServiceName        *string                `json:"deutsch_service_name,omitempty"`
-	DeutschServiceDescription *string                `json:"deutsch_service_description,omitempty"`
-	Address                   AddressResponse        `json:"address"`
-	ScheduledDate             string                 `json:"scheduled_date"`
-	ScheduledTime             string                 `json:"scheduled_time"`
-	Frequency                 string                 `json:"frequency"`
-	CustomDates               []string               `json:"custom_dates,omitempty"`
+	ID                        string          `json:"id"`
+	Status                    string          `json:"status"`
+	ServiceName               string          `json:"service_name"`
+	DeutschServiceName        *string         `json:"deutsch_service_name,omitempty"`
+	DeutschServiceDescription *string         `json:"deutsch_service_description,omitempty"`
+	Address                   AddressResponse `json:"address"`
+	ScheduledDate             string          `json:"scheduled_date"`
+	ScheduledTime             string          `json:"scheduled_time"`
+	Frequency                 string          `json:"frequency"`
+	CustomDates               []string        `json:"custom_dates,omitempty"`
 	// CustomDateStatuses lists each date in a custom booking series along
 	// with the underlying booking id and a small display status so clients
 	// and cleaners can show per-occurrence payment/state information.
-	CustomDateStatuses        []CustomDateStatus     `json:"custom_date_statuses,omitempty"`
-	Notes                     *string                `json:"notes,omitempty"`
-	BasePrice                 int64                  `json:"base_price"`
-	ExtrasTotal               int64                  `json:"extras_total"`
-	PromoDiscount             int64                  `json:"promo_discount"`
-	TotalPrice                int64                  `json:"total_price"`
-	Extras                    []BookingExtraResponse `json:"extras"`
-	PaymentID                 *string                `json:"payment_id,omitempty"`
+	CustomDateStatuses []CustomDateStatus     `json:"custom_date_statuses,omitempty"`
+	Notes              *string                `json:"notes,omitempty"`
+	BasePrice          int64                  `json:"base_price"`
+	ExtrasTotal        int64                  `json:"extras_total"`
+	PromoDiscount      int64                  `json:"promo_discount"`
+	TotalPrice         int64                  `json:"total_price"`
+	Extras             []BookingExtraResponse `json:"extras"`
+	PaymentID          *string                `json:"payment_id,omitempty"`
 	// cleaner_id kept for backward compatibility — prefer `cleaner` going forward.
 	CleanerID *string `json:"cleaner_id,omitempty"`
 	// Always present once a cleaner is matched; nil (→ omitted) while unassigned.
@@ -163,6 +163,7 @@ type CustomDateStatus struct {
 	Date          string `json:"date"`
 	Status        string `json:"status"`
 	DisplayStatus string `json:"display_status"`
+	Paid          bool   `json:"paid"`
 }
 
 type BookingExtraResponse struct {
