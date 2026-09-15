@@ -588,9 +588,10 @@ func CreateBooking(clientID uuid.UUID, req dto.CreateBookingRequest) (*dto.Creat
 			return nil, err
 		}
 
-		paymentResp, err := InitiatePaymentForBooking(clientID, booking.ID)
+		// For testing: simulate immediate payment so creation doesn't call external payment flows.
+		paymentResp, err := SimulateImmediatePayment(clientID, booking.ID)
 		if err != nil {
-			return nil, fmt.Errorf("initiating payment: %w", err)
+			return nil, fmt.Errorf("simulating payment: %w", err)
 		}
 		return buildCreateBookingResponse(clientID, booking.ID, paymentResp)
 	}
@@ -639,9 +640,10 @@ func CreateBooking(clientID uuid.UUID, req dto.CreateBookingRequest) (*dto.Creat
 		return nil, fmt.Errorf("creating booking: %w", err)
 	}
 
-	paymentResp, err := InitiatePaymentForBooking(clientID, booking.ID)
+	// For testing: simulate immediate payment so creation doesn't call external payment flows.
+	paymentResp, err := SimulateImmediatePayment(clientID, booking.ID)
 	if err != nil {
-		return nil, fmt.Errorf("initiating payment: %w", err)
+		return nil, fmt.Errorf("simulating payment: %w", err)
 	}
 	return buildCreateBookingResponse(clientID, booking.ID, paymentResp)
 }
@@ -719,9 +721,10 @@ func createCustomBookingSeries(clientID uuid.UUID, req dto.CreateBookingRequest,
 	if firstBookingID == uuid.Nil {
 		return nil, errors.New("no custom bookings were created")
 	}
-	paymentResp, err := InitiatePaymentForBooking(clientID, firstBookingID)
+	// For testing: simulate immediate payment so creation doesn't call external payment flows.
+	paymentResp, err := SimulateImmediatePayment(clientID, firstBookingID)
 	if err != nil {
-		return nil, fmt.Errorf("initiating payment: %w", err)
+		return nil, fmt.Errorf("simulating payment: %w", err)
 	}
 	return buildCreateBookingResponse(clientID, firstBookingID, paymentResp)
 }

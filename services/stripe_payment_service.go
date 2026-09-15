@@ -74,6 +74,56 @@ func InitiatePaymentForBooking(clientID, bookingID uuid.UUID) (*dto.InitiatePaym
 	return startCheckoutSession(booking, &user, &profile)
 }
 
+// SimulateImmediatePayment is a test helper that marks a booking as paid
+// without calling out to the payment provider. It creates a local Payment
+// record with status held, updates the booking's PaymentID, transitions
+// the booking to PAYMENT_HELD and MATCHING, and triggers matching.
+// NOTE: temporary helper for local testing only; remove when done.
+func SimulateImmediatePayment(clientID, bookingID uuid.UUID) (*dto.InitiatePaymentResponse, error) {
+	var booking models.Booking
+	if err := database.DB.First(&booking, "id = ?", bookingID).Error; err != nil {
+		return nil, err
+	}
+	payment := &models.Payment{
+		BookingID: booking.ID,
+		ClientID:  booking.ClientID,
+		Amount:    booking.TotalPrice,
+		Status:    PaymentStatusHeld,
+		Provider:  "test",
+	}
+
+	if err := database.DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(payment).Error; err != nil {
+			return err
+		}
+		if err := incrementClientTotalSpent(tx, payment.ClientID, payment.Amount); err != nil {
+			return err
+		}
+		booking.PaymentID = &payment.ID
+		if err := tx.Save(&booking).Error; err != nil {
+			return err
+		}
+		if err := TransitionBookingStatus(tx, &booking, string(dto.BookingStatusPaymentHeld), "test payment marked held", "system"); err != nil {
+			return err
+		}
+		if err := TransitionBookingStatus(tx, &booking, string(dto.BookingStatusMatching), "matching triggered after test payment", "system"); err != nil {
+			return err
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+
+	// Trigger matching asynchronously as if payment were genuine
+	InvokeMatchingEngineAsync(booking.ID)
+
+	return &dto.InitiatePaymentResponse{
+		BookingID:     booking.ID.String(),
+		PaymentStatus: "paid",
+		Charged:       true,
+	}, nil
+}
+
 // chargeSavedCard attempts an immediate off-session charge against a client's
 // previously saved Stripe payment method.
 // chargeSavedCard attempts an immediate off-session charge against a client's

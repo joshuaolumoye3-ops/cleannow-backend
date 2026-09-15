@@ -1290,17 +1290,17 @@ func queryJobSummaries(cleanerID uuid.UUID, statuses []string, includeFullAddres
 	rawBookings := make([]models.Booking, 0, len(rows))
 	for _, r := range rows {
 		rawBookings = append(rawBookings, models.Booking{
-			ID:            r.BookingID,
-			ClientID:      r.ClientID,
-			ServiceID:     r.ServiceID,
-			AddressID:     r.AddressID,
+			ID:                r.BookingID,
+			ClientID:          r.ClientID,
+			ServiceID:         r.ServiceID,
+			AddressID:         r.AddressID,
 			RecurringSeriesID: r.RecurringSeriesID,
-			Status:        r.Status,
-			Frequency:     r.Frequency,
-			CustomDates:   r.CustomDates,
-			TotalPrice:    r.TotalPrice,
-			ScheduledDate: r.ScheduledDate,
-			ScheduledTime: r.ScheduledTime,
+			Status:            r.Status,
+			Frequency:         r.Frequency,
+			CustomDates:       r.CustomDates,
+			TotalPrice:        r.TotalPrice,
+			ScheduledDate:     r.ScheduledDate,
+			ScheduledTime:     r.ScheduledTime,
 		})
 	}
 	grouped := collapseRecurringSeriesRows(rawBookings)
@@ -1337,7 +1337,7 @@ func queryJobSummaries(cleanerID uuid.UUID, statuses []string, includeFullAddres
 		earnings := int64(float64(booking.TotalPrice) * (1 - rate))
 		result = append(result, map[string]interface{}{
 			"booking_id":                  booking.ID,
-			"recurring_series_id":        booking.RecurringSeriesID,
+			"recurring_series_id":         booking.RecurringSeriesID,
 			"service_name":                serviceName,
 			"deutsch_service_name":        deutschServiceName,
 			"deutsch_service_description": deutschServiceDescription,
@@ -1394,17 +1394,17 @@ func queryCompletedJobs(cleanerID uuid.UUID, page, limit int) ([]map[string]inte
 	rawBookings := make([]models.Booking, 0, len(rows))
 	for _, r := range rows {
 		rawBookings = append(rawBookings, models.Booking{
-			ID:            r.BookingID,
-			ClientID:      r.ClientID,
-			ServiceID:     r.ServiceID,
-			AddressID:     r.AddressID,
+			ID:                r.BookingID,
+			ClientID:          r.ClientID,
+			ServiceID:         r.ServiceID,
+			AddressID:         r.AddressID,
 			RecurringSeriesID: r.RecurringSeriesID,
-			Status:        r.Status,
-			Frequency:     r.Frequency,
-			CustomDates:   r.CustomDates,
-			TotalPrice:    r.TotalPrice,
-			ScheduledDate: r.ScheduledDate,
-			ScheduledTime: r.ScheduledTime,
+			Status:            r.Status,
+			Frequency:         r.Frequency,
+			CustomDates:       r.CustomDates,
+			TotalPrice:        r.TotalPrice,
+			ScheduledDate:     r.ScheduledDate,
+			ScheduledTime:     r.ScheduledTime,
 		})
 	}
 	grouped := collapseRecurringSeriesRows(rawBookings)
@@ -1431,7 +1431,7 @@ func queryCompletedJobs(cleanerID uuid.UUID, page, limit int) ([]map[string]inte
 		earnings := int64(float64(booking.TotalPrice) * (1 - rate))
 		result = append(result, map[string]interface{}{
 			"booking_id":                  booking.ID,
-			"recurring_series_id":        booking.RecurringSeriesID,
+			"recurring_series_id":         booking.RecurringSeriesID,
 			"service_name":                serviceName,
 			"deutsch_service_name":        deutschServiceName,
 			"deutsch_service_description": deutschServiceDescription,
