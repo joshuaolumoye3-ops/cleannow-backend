@@ -114,6 +114,29 @@ func TestResolveBookingAutoFundSettings(t *testing.T) {
 	}
 }
 
+func TestBookingAutoFundDueWindow(t *testing.T) {
+	now := time.Date(2026, time.September, 15, 12, 0, 0, 0, time.UTC)
+	scheduled := time.Date(2026, time.September, 16, 10, 0, 0, 0, time.UTC)
+	booking := models.Booking{AutoFundEnabled: true, AutoFundLeadHours: 24}
+	if !bookingAutoFundDue(booking, scheduled, now) {
+		t.Fatal("booking should be due once it is within the 24-hour lead window")
+	}
+
+	booking = models.Booking{AutoFundEnabled: true, AutoFundLeadHours: 2}
+	now = time.Date(2026, time.September, 15, 13, 0, 0, 0, time.UTC)
+	scheduled = time.Date(2026, time.September, 15, 15, 0, 0, 0, time.UTC)
+	if !bookingAutoFundDue(booking, scheduled, now) {
+		t.Fatal("booking should be due once it is within the 2-hour lead window")
+	}
+
+	booking = models.Booking{AutoFundEnabled: true, AutoFundLeadHours: 2}
+	now = time.Date(2026, time.September, 15, 11, 0, 0, 0, time.UTC)
+	scheduled = time.Date(2026, time.September, 15, 15, 0, 0, 0, time.UTC)
+	if bookingAutoFundDue(booking, scheduled, now) {
+		t.Fatal("booking should not be due before the lead window opens")
+	}
+}
+
 func TestBookingStatusAfterReview(t *testing.T) {
 	tests := []struct {
 		name   string

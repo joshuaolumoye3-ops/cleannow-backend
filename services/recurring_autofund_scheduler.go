@@ -21,15 +21,15 @@ const defaultAutoFundSweepInterval = 15 * time.Minute
 // scheduler must never touch these, only ever generate/charge the *next*
 // occurrence once the current one reaches a terminal state.
 var autoFundInFlightStatuses = map[string]bool{
-	string(dto.BookingStatusPaymentHeld):           true,
-	string(dto.BookingStatusMatching):              true,
-	string(dto.BookingStatusConfirmed):             true,
-	string(dto.BookingStatusOnTheWay):               true,
-	string(dto.BookingStatusInProgress):             true,
-	string(dto.BookingStatusReviewing):              true,
-	string(dto.BookingStatusNotified):               true,
-	string(dto.BookingStatusUnassignedAdminEsc):     true,
-	string(dto.BookingStatusDisputed):               true,
+	string(dto.BookingStatusPaymentHeld):        true,
+	string(dto.BookingStatusMatching):           true,
+	string(dto.BookingStatusConfirmed):          true,
+	string(dto.BookingStatusOnTheWay):           true,
+	string(dto.BookingStatusInProgress):         true,
+	string(dto.BookingStatusReviewing):          true,
+	string(dto.BookingStatusNotified):           true,
+	string(dto.BookingStatusUnassignedAdminEsc): true,
+	string(dto.BookingStatusDisputed):           true,
 }
 
 // StartRecurringAutoFundScheduler launches the background cron that
@@ -52,6 +52,10 @@ func StartRecurringAutoFundScheduler(interval time.Duration) {
 }
 
 func runRecurringAutoFundTick() {
+	if err := processDueAutoFundBookings(); err != nil {
+		log.Printf("[recurring_autofund] failed to process due bookings: %v", err)
+	}
+
 	var seriesList []models.RecurringSeries
 	if err := database.DB.
 		Where("status = ? AND auto_fund_enabled = ?", models.RecurringSeriesStatusActive, true).
@@ -65,6 +69,87 @@ func runRecurringAutoFundTick() {
 			log.Printf("[recurring_autofund] series %s: %v", series.ID, err)
 		}
 	}
+}
+
+func processDueAutoFundBookings() error {
+	settings, err := GetPlatformSettings()
+	if err != nil {
+		return fmt.Errorf("loading platform settings: %w", err)
+	}
+	loc := businessLocationFor(settings)
+	now := time.Now().In(loc)
+
+	var bookings []models.Booking
+	statusSet := []string{
+		string(dto.BookingStatusDraft),
+		string(dto.BookingStatusPendingPayment),
+		string(dto.BookingStatusPaymentFailed),
+	}
+	if err := database.DB.
+		Where("auto_fund_enabled = ? AND status IN ?", true, statusSet).
+		Find(&bookings).Error; err != nil {
+		return fmt.Errorf("querying due auto-fund bookings: %w", err)
+	}
+
+	for _, booking := range bookings {
+		scheduledAt := combineDateTime(booking.ScheduledDate, booking.ScheduledTime, loc)
+		if !bookingAutoFundDue(booking, scheduledAt, now) {
+			continue
+		}
+		if err := attemptAutoChargeForBooking(booking, loc); err != nil {
+			log.Printf("[recurring_autofund] booking %s: %v", booking.ID, err)
+		}
+	}
+	return nil
+}
+
+func bookingAutoFundDue(booking models.Booking, scheduledAt time.Time, now time.Time) bool {
+	if !booking.AutoFundEnabled {
+		return false
+	}
+	leadHours := booking.AutoFundLeadHours
+	if leadHours <= 0 {
+		leadHours = 24
+	}
+	return !now.Before(scheduledAt.Add(-time.Duration(leadHours) * time.Hour))
+}
+
+func attemptAutoChargeForBooking(booking models.Booking, loc *time.Location) error {
+	scheduledAt := combineDateTime(booking.ScheduledDate, booking.ScheduledTime, loc)
+	now := time.Now().In(loc)
+	if !bookingAutoFundDue(booking, scheduledAt, now) {
+		return nil
+	}
+
+	if booking.Status == string(dto.BookingStatusPaymentHeld) || booking.Status == string(dto.BookingStatusMatching) ||
+		booking.Status == string(dto.BookingStatusConfirmed) || booking.Status == string(dto.BookingStatusOnTheWay) ||
+		booking.Status == string(dto.BookingStatusInProgress) || booking.Status == string(dto.BookingStatusCompleted) ||
+		booking.Status == string(dto.BookingStatusReviewing) || booking.Status == string(dto.BookingStatusReviewed) ||
+		booking.Status == string(dto.BookingStatusCancelledFullRefund) || booking.Status == string(dto.BookingStatusCancelledWithFee) ||
+		booking.Status == string(dto.BookingStatusBookingExpired) {
+		return nil
+	}
+
+	resp, err := InitiatePaymentForBooking(booking.ClientID, booking.ID)
+	if err != nil {
+		if now.After(scheduledAt) {
+			_ = expireBooking(booking.ID)
+		}
+		return err
+	}
+	if resp == nil {
+		return nil
+	}
+	if !resp.Charged && resp.CheckoutURL != nil {
+		// This booking remains unpaid until the client completes the Stripe
+		// Checkout flow. The scheduler should not place the booking into a
+		// paid state; it simply leaves it in the payable state and returns.
+		return nil
+	}
+	if now.After(scheduledAt) && resp.Charged {
+		return nil
+	}
+	return nil
 }
 
 func processAutoFundSeries(series models.RecurringSeries) error {
@@ -212,7 +297,7 @@ func notifyClientAutoFundSucceeded(series models.RecurringSeries, booking models
 		Title:     "Your cleaning is booked",
 		Body:      "We've charged your saved card for your upcoming cleaning. You're all set — no action needed.",
 		Data: map[string]interface{}{
-			"booking_id":         booking.ID,
+			"booking_id":          booking.ID,
 			"recurring_series_id": series.ID,
 		},
 	}, nil)
@@ -229,9 +314,9 @@ func notifyClientAutoFundFailed(series models.RecurringSeries, booking models.Bo
 		Title:     "Action needed: upcoming cleaning unpaid",
 		Body:      "We couldn't automatically charge your card for your upcoming cleaning. Please open the app to complete payment, or it may be cancelled.",
 		Data: map[string]interface{}{
-			"booking_id":         booking.ID,
+			"booking_id":          booking.ID,
 			"recurring_series_id": series.ID,
-			"reason":             reason,
+			"reason":              reason,
 		},
 	}, nil)
 }
