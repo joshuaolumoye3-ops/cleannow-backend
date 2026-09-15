@@ -55,6 +55,8 @@ type Booking struct {
 	CleanerNetAmount         int64          `gorm:"default:0" json:"cleaner_net_amount"`
 	PaymentID                *uuid.UUID     `gorm:"type:char(36)" json:"payment_id,omitempty"`
 	RecurringSeriesID        *uuid.UUID     `gorm:"type:char(36);index" json:"recurring_series_id,omitempty"`
+	AutoFundEnabled          bool           `gorm:"default:false" json:"auto_fund_enabled"`
+	AutoFundLeadHours        int            `gorm:"default:24" json:"auto_fund_lead_hours"`
 	CreatedAt                time.Time      `gorm:"index:idx_status_created_at,priority:2" json:"created_at"`
 	UpdatedAt                time.Time      `json:"updated_at"`
 	DeletedAt                gorm.DeletedAt `gorm:"index" json:"-"`

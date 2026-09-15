@@ -159,6 +159,8 @@ func GenerateUpcomingBookings(seriesID string, count int, db *gorm.DB) error {
 			ServiceID:         series.ServiceID,
 			AddressID:         series.AddressID,
 			RecurringSeriesID: &sID,
+			AutoFundEnabled:   series.AutoFundEnabled,
+			AutoFundLeadHours: series.AutoFundLeadHours,
 			Status:            string(dto.BookingStatusDraft),
 			ScheduledDate:     series.NextGenerationDate,
 			ScheduledTime:     series.PreferredTime,
@@ -498,6 +500,15 @@ func UpdateRecurringAutoFund(seriesID, clientID uuid.UUID, enabled bool, leadHou
 	}
 	if result.RowsAffected == 0 {
 		return errors.New("recurring series not found")
+	}
+
+	if err := database.DB.Model(&models.Booking{}).
+		Where("recurring_series_id = ?", seriesID).
+		Updates(map[string]interface{}{
+			"auto_fund_enabled":    enabled,
+			"auto_fund_lead_hours": leadHours,
+		}).Error; err != nil {
+		return err
 	}
 	return nil
 }

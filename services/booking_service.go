@@ -1121,9 +1121,9 @@ func GetBookingDetail(clientID, bookingID uuid.UUID) (*dto.BookingDetailResponse
 		paymentID = &id
 	}
 
-	autoFundEnabled := false
-	autoFundLeadHours := 0
-	if booking.RecurringSeriesID != nil {
+	autoFundEnabled := booking.AutoFundEnabled
+	autoFundLeadHours := booking.AutoFundLeadHours
+	if !autoFundEnabled && booking.RecurringSeriesID != nil {
 		var series models.RecurringSeries
 		if err := database.DB.First(&series, "id = ?", *booking.RecurringSeriesID).Error; err == nil {
 			autoFundEnabled = series.AutoFundEnabled
