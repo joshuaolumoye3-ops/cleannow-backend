@@ -453,6 +453,25 @@ func GetAvailableJobDetail(bookingID string, cleanerID uuid.UUID) (map[string]in
 	platformAmount := int64(float64(booking.TotalPrice) * rate)
 	whatYouGet := booking.TotalPrice - platformAmount
 	earnings := whatYouGet
+	customDates, _ := parseBookingCustomDates(booking.CustomDates)
+	customDateStatuses := []dto.CustomDateStatus{}
+	customDateOccurrences := []map[string]interface{}{}
+	if booking.Frequency == "custom" {
+		var customGroup []models.Booking
+		if err := database.DB.Where("client_id = ? AND service_id = ? AND address_id = ? AND frequency = ? AND custom_dates = ?", booking.ClientID, booking.ServiceID, booking.AddressID, booking.Frequency, booking.CustomDates).Order("scheduled_date asc").Find(&customGroup).Error; err == nil && len(customGroup) > 0 {
+			customDateStatuses = buildCustomDateStatuses(customGroup)
+			for _, item := range customDateStatuses {
+				customDateOccurrences = append(customDateOccurrences, map[string]interface{}{
+					"booking_id":     item.BookingID,
+					"date":           item.Date,
+					"scheduled_date": item.Date,
+					"status":         item.Status,
+					"display_status": item.DisplayStatus,
+					"paid":           item.Paid,
+				})
+			}
+		}
+	}
 	return map[string]interface{}{
 		"booking_id":                  booking.ID,
 		"service_name":                service.Name,
@@ -463,6 +482,9 @@ func GetAvailableJobDetail(bookingID string, cleanerID uuid.UUID) (map[string]in
 		"scheduled_date":              booking.ScheduledDate,
 		"scheduled_time":              booking.ScheduledTime,
 		"status":                      booking.Status,
+		"custom_dates":                customDates,
+		"custom_date_statuses":        customDateStatuses,
+		"custom_date_occurrences":     customDateOccurrences,
 		"estimated_earnings":          earnings,
 		"what_you_get":                whatYouGet,
 		"platform_amount":             platformAmount,
