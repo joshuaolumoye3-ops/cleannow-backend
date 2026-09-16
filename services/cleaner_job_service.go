@@ -718,18 +718,20 @@ func GetCleanerJobDetail(bookingID string, cleanerID uuid.UUID) (map[string]inte
 	estimatedEarnings := whatYouGet
 
 	customDates, _ := parseBookingCustomDates(booking.CustomDates)
-	// For cleaner UI show per-date occurrences (booking_id, status, display_status)
+	var customDateStatuses []dto.CustomDateStatus
 	var customDateOccurrences []map[string]interface{}
 	if booking.Frequency == "custom" {
 		var customGroup []models.Booking
 		if err := database.DB.Where("client_id = ? AND service_id = ? AND address_id = ? AND frequency = ? AND custom_dates = ?", booking.ClientID, booking.ServiceID, booking.AddressID, booking.Frequency, booking.CustomDates).Order("scheduled_date asc").Find(&customGroup).Error; err == nil && len(customGroup) > 0 {
-			for _, b := range customGroup {
+			customDateStatuses = buildCustomDateStatuses(customGroup)
+			for _, item := range customDateStatuses {
 				customDateOccurrences = append(customDateOccurrences, map[string]interface{}{
-					"booking_id":     b.ID,
-					"scheduled_date": b.ScheduledDate.Format("2006-01-02"),
-					"status":         b.Status,
-					"display_status": recurringOccurrenceDisplayStatus(b.Status),
-					"paid":           bookingOccurrencePaidState(b.Status, b.PaymentID),
+					"booking_id":     item.BookingID,
+					"date":           item.Date,
+					"scheduled_date": item.Date,
+					"status":         item.Status,
+					"display_status": item.DisplayStatus,
+					"paid":           item.Paid,
 				})
 			}
 		}
@@ -754,6 +756,7 @@ func GetCleanerJobDetail(bookingID string, cleanerID uuid.UUID) (map[string]inte
 		"scheduled_date":          booking.ScheduledDate,
 		"scheduled_time":          booking.ScheduledTime,
 		"custom_dates":            customDates,
+		"custom_date_statuses":    customDateStatuses,
 		"custom_date_occurrences": customDateOccurrences,
 		"status":                  booking.Status,
 		"notes":                   booking.Notes,
@@ -849,6 +852,20 @@ func bookingOccurrencePaidState(status string, paymentID *uuid.UUID) bool {
 	default:
 		return false
 	}
+}
+
+func buildCustomDateStatuses(bookings []models.Booking) []dto.CustomDateStatus {
+	statuses := make([]dto.CustomDateStatus, 0, len(bookings))
+	for _, b := range bookings {
+		statuses = append(statuses, dto.CustomDateStatus{
+			BookingID:     b.ID.String(),
+			Date:          b.ScheduledDate.Format("2006-01-02"),
+			Status:        b.Status,
+			DisplayStatus: recurringOccurrenceDisplayStatus(b.Status),
+			Paid:          bookingOccurrencePaidState(b.Status, b.PaymentID),
+		})
+	}
+	return statuses
 }
 
 func recurringOccurrenceDisplayStatus(status string) string {

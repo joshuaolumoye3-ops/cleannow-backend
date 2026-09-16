@@ -6,6 +6,7 @@ import (
 
 	"github.com/cleaners/cleannow-backend/dto"
 	"github.com/cleaners/cleannow-backend/models"
+	"github.com/google/uuid"
 )
 
 func TestResolveRecurringDayOfWeek(t *testing.T) {
@@ -76,4 +77,38 @@ func TestBookingPrimaryScheduledDateUsesEarliestCustomDate(t *testing.T) {
 	if got := bookingPrimaryScheduledDate(booking); got != "2024-06-12" {
 		t.Fatalf("bookingPrimaryScheduledDate() = %s, want 2024-06-12", got)
 	}
+}
+
+func TestBuildCustomDateStatusesReturnsBookingMetadata(t *testing.T) {
+	bookingID1 := "11111111-1111-4111-8111-111111111111"
+	bookingID2 := "22222222-2222-4222-8222-222222222222"
+
+	bookings := []models.Booking{
+		{ID: uuid.MustParse(bookingID1), ScheduledDate: time.Date(2024, time.June, 12, 0, 0, 0, 0, time.UTC), Status: string(dto.BookingStatusPendingPayment)},
+		{ID: uuid.MustParse(bookingID2), ScheduledDate: time.Date(2024, time.June, 14, 0, 0, 0, 0, time.UTC), Status: string(dto.BookingStatusConfirmed), PaymentID: ptrUUID(uuid.MustParse("33333333-3333-4333-8333-333333333333"))},
+	}
+
+	statuses := buildCustomDateStatuses(bookings)
+	if len(statuses) != 2 {
+		t.Fatalf("buildCustomDateStatuses() length = %d, want 2", len(statuses))
+	}
+	if statuses[0].BookingID != bookingID1 {
+		t.Fatalf("first BookingID = %s, want %s", statuses[0].BookingID, bookingID1)
+	}
+	if statuses[0].Date != "2024-06-12" {
+		t.Fatalf("first Date = %s, want 2024-06-12", statuses[0].Date)
+	}
+	if statuses[0].DisplayStatus != "awaiting_payment" {
+		t.Fatalf("first DisplayStatus = %s, want awaiting_payment", statuses[0].DisplayStatus)
+	}
+	if statuses[1].Paid != true {
+		t.Fatal("second Paid status = false, want true")
+	}
+	if statuses[1].BookingID != bookingID2 {
+		t.Fatalf("second BookingID = %s, want %s", statuses[1].BookingID, bookingID2)
+	}
+}
+
+func ptrUUID(id uuid.UUID) *uuid.UUID {
+	return &id
 }
