@@ -617,16 +617,10 @@ func CreateBooking(clientID uuid.UUID, req dto.CreateBookingRequest) (*dto.Creat
 			return nil, err
 		}
 
-		// TEST MODE: skip initiating payment and mark booking as paid/matching.
-		if err := database.DB.Transaction(func(tx *gorm.DB) error {
-			if err := TransitionBookingStatus(tx, &booking, string(dto.BookingStatusPaymentHeld), "test: skip payment, mark held", "system"); err != nil {
-				return err
-			}
-			return TransitionBookingStatus(tx, &booking, string(dto.BookingStatusMatching), "test: skip payment, mark matching", "system")
-		}); err != nil {
-			return nil, fmt.Errorf("marking booking paid for test: %w", err)
+		paymentResp, err := InitiatePaymentForBooking(clientID, booking.ID)
+		if err != nil {
+			return nil, fmt.Errorf("initiating payment: %w", err)
 		}
-		paymentResp := &dto.InitiatePaymentResponse{BookingID: booking.ID.String(), PaymentStatus: "paid", Charged: true}
 		return buildCreateBookingResponse(clientID, booking.ID, paymentResp)
 	}
 
@@ -678,16 +672,10 @@ func CreateBooking(clientID uuid.UUID, req dto.CreateBookingRequest) (*dto.Creat
 		return nil, fmt.Errorf("creating booking: %w", err)
 	}
 
-	// TEST MODE: skip initiating payment and mark booking as paid/matching.
-	if err := database.DB.Transaction(func(tx *gorm.DB) error {
-		if err := TransitionBookingStatus(tx, booking, string(dto.BookingStatusPaymentHeld), "test: skip payment, mark held", "system"); err != nil {
-			return err
-		}
-		return TransitionBookingStatus(tx, booking, string(dto.BookingStatusMatching), "test: skip payment, mark matching", "system")
-	}); err != nil {
-		return nil, fmt.Errorf("marking booking paid for test: %w", err)
+	paymentResp, err := InitiatePaymentForBooking(clientID, booking.ID)
+	if err != nil {
+		return nil, fmt.Errorf("initiating payment: %w", err)
 	}
-	paymentResp := &dto.InitiatePaymentResponse{BookingID: booking.ID.String(), PaymentStatus: "paid", Charged: true}
 	return buildCreateBookingResponse(clientID, booking.ID, paymentResp)
 }
 
