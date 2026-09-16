@@ -25,6 +25,7 @@ var (
 	ErrJobTaken         = errors.New("job was just taken by another cleaner")
 	ErrInvalidJobState  = errors.New("invalid job state for this action")
 	ErrTooEarlyToArrive = errors.New("cannot mark arrived before the scheduled date")
+	ErrAwaitingPayment  = errors.New("awaiting payment for this occurrence")
 )
 
 type AvailableJobsQuery struct {
@@ -1023,23 +1024,34 @@ func ApproveJobChecklistProgress(bookingID string, cleanerID uuid.UUID) ([]map[s
 	return getJobChecklist(booking.ID, service.Name, extraSummaries)
 }
 
-func MarkJobArrived(bookingID string, cleanerID uuid.UUID) (map[string]interface{}, error) {
-	booking, err := GetCleanerBooking(bookingID, cleanerID, nil)
+func MarkJobArrived(bookingID string, cleanerID uuid.UUID, occurrenceID *string) (map[string]interface{}, error) {
+	// If an occurrence id was provided, operate on that occurrence booking
+	targetBookingID := bookingID
+	if occurrenceID != nil && strings.TrimSpace(*occurrenceID) != "" {
+		targetBookingID = strings.TrimSpace(*occurrenceID)
+	}
+
+	booking, err := GetCleanerBooking(targetBookingID, cleanerID, nil)
 	if err != nil {
 		return nil, err
 	}
+
 	// accept CONFIRMED status (just after accepting job) or ON_THE_WAY (already marked arrived but retrying)
 	if booking.Status != "CONFIRMED" && booking.Status != "ON_THE_WAY" {
 		return nil, ErrInvalidJobState
 	}
 
 	// Disallow marking as arrived before the scheduled date.
-	// Arrival is only permitted on the scheduled date.
 	now := time.Now()
 	scheduledDateStr := booking.ScheduledDate.Format("2006-01-02")
 	todayStr := now.Format("2006-01-02")
 	if scheduledDateStr != todayStr {
 		return nil, ErrTooEarlyToArrive
+	}
+
+	// For occurrences that require payment, disallow arrival until paid
+	if !bookingOccurrencePaidState(booking.Status, booking.PaymentID) {
+		return nil, ErrAwaitingPayment
 	}
 
 	alreadyArrived := booking.ArrivedAt != nil
@@ -1077,6 +1089,9 @@ func MarkJobArrived(bookingID string, cleanerID uuid.UUID) (map[string]interface
 		}
 	}
 
+	// Return parent booking detail (use the original bookingID param so the UI
+	// refreshes the grouped booking view). If desired, callers can request the
+	// occurrence detail separately.
 	return GetCleanerJobDetail(bookingID, cleanerID)
 }
 

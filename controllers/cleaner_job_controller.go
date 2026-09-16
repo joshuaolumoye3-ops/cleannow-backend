@@ -205,9 +205,25 @@ func MarkJobArrived(c *gin.Context) {
 	}
 	bookingID := c.Param("id")
 
-	job, err := services.MarkJobArrived(bookingID, cleanerID)
+	// optional body: { "occurrence_id": "..." }
+	var payload struct {
+		OccurrenceID string `json:"occurrence_id"`
+	}
+	// bind JSON if present
+	if c.Request != nil && c.Request.ContentLength > 0 {
+		if !bindJSON(c, &payload) {
+			return
+		}
+	}
+
+	var occPtr *string
+	if strings.TrimSpace(payload.OccurrenceID) != "" {
+		occPtr = &payload.OccurrenceID
+	}
+
+	job, err := services.MarkJobArrived(bookingID, cleanerID, occPtr)
 	if err != nil {
-		if err == services.ErrInvalidJobState || err == services.ErrTooEarlyToArrive {
+		if err == services.ErrInvalidJobState || err == services.ErrTooEarlyToArrive || err == services.ErrAwaitingPayment {
 			utils.BadRequest(c, err.Error(), nil)
 			return
 		}
@@ -356,7 +372,14 @@ func UploadJobMedia(c *gin.Context) {
 		}
 	}
 
-	photo, err := services.UploadJobPhoto(bookingID, cleanerID, publicURL, originalName, mediaType, note, storageProvider, publicID)
+	// optional occurrence_id form field: if provided, upload against that occurrence booking
+	occID := strings.TrimSpace(c.PostForm("occurrence_id"))
+	targetBookingID := bookingID
+	if occID != "" {
+		targetBookingID = occID
+	}
+
+	photo, err := services.UploadJobPhoto(targetBookingID, cleanerID, publicURL, originalName, mediaType, note, storageProvider, publicID)
 	if err != nil {
 		if err == services.ErrInvalidJobState {
 			utils.BadRequest(c, err.Error(), nil)
