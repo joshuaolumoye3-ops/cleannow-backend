@@ -246,6 +246,7 @@ func GetAvailableJobs(cleanerID uuid.UUID, query AvailableJobsQuery) (map[string
 		DeutschServiceName *string
 		DeutschDescription *string
 		ServiceCategory    *string
+		Frequency          string
 		ScheduledDate      time.Time
 		ScheduledTime      string
 		City               string
@@ -259,7 +260,7 @@ func GetAvailableJobs(cleanerID uuid.UUID, query AvailableJobsQuery) (map[string
 
 	var rows []row
 	if err := database.DB.Table("booking_notifications").Select(
-		"booking_notifications.booking_id, services.name as service_name, services.deutsch_service_name as deutsch_service_name, services.deutsch_description as deutsch_description, services.category as service_category, bookings.scheduled_date, bookings.scheduled_time, addresses.city, addresses.state, bookings.total_price, addresses.lat as address_lat, addresses.lng as address_lng, booking_notifications.expires_at, bookings.notes",
+		"booking_notifications.booking_id, services.name as service_name, services.deutsch_service_name as deutsch_service_name, services.deutsch_description as deutsch_description, services.category as service_category, bookings.frequency, bookings.scheduled_date, bookings.scheduled_time, addresses.city, addresses.state, bookings.total_price, addresses.lat as address_lat, addresses.lng as address_lng, booking_notifications.expires_at, bookings.notes",
 	).Joins("JOIN bookings ON bookings.id = booking_notifications.booking_id").
 		Joins("JOIN services ON services.id = bookings.service_id").
 		Joins("JOIN addresses ON addresses.id = bookings.address_id").
@@ -275,7 +276,7 @@ func GetAvailableJobs(cleanerID uuid.UUID, query AvailableJobsQuery) (map[string
 		// be visible to cleaners. PAYMENT_HELD and later remain available.
 		openStatuses := []string{"PAYMENT_HELD", "MATCHING", "CONFIRMED", "NOTIFIED"}
 		if err := database.DB.Table("bookings").Select(
-			"bookings.id as booking_id, services.name as service_name, services.deutsch_service_name as deutsch_service_name, services.deutsch_description as deutsch_description, services.category as service_category, bookings.scheduled_date, bookings.scheduled_time, addresses.city, addresses.state, bookings.total_price, addresses.lat as address_lat, addresses.lng as address_lng, NULL as expires_at, bookings.notes",
+			"bookings.id as booking_id, services.name as service_name, services.deutsch_service_name as deutsch_service_name, services.deutsch_description as deutsch_description, services.category as service_category, bookings.frequency, bookings.scheduled_date, bookings.scheduled_time, addresses.city, addresses.state, bookings.total_price, addresses.lat as address_lat, addresses.lng as address_lng, NULL as expires_at, bookings.notes",
 		).Joins("JOIN services ON services.id = bookings.service_id").
 			Joins("JOIN addresses ON addresses.id = bookings.address_id").
 			Where("bookings.cleaner_id IS NULL").
@@ -351,6 +352,7 @@ func GetAvailableJobs(cleanerID uuid.UUID, query AvailableJobsQuery) (map[string
 			"deutsch_service_name":        r.DeutschServiceName,
 			"deutsch_service_description": r.DeutschDescription,
 			"service_category":            r.ServiceCategory,
+			"frequency":                   r.Frequency,
 			"scheduled_date":              r.ScheduledDate,
 			"scheduled_time":              r.ScheduledTime,
 			"approximate_area":            fmt.Sprintf("%s, %s", r.City, r.State),
@@ -457,6 +459,7 @@ func GetAvailableJobDetail(bookingID string, cleanerID uuid.UUID) (map[string]in
 		"deutsch_service_name":        service.DeutschServiceName,
 		"deutsch_service_description": service.DeutschDescription,
 		"service_description":         service.Description,
+		"frequency":                   booking.Frequency,
 		"scheduled_date":              booking.ScheduledDate,
 		"scheduled_time":              booking.ScheduledTime,
 		"status":                      booking.Status,
