@@ -617,14 +617,17 @@ func CreateBooking(clientID uuid.UUID, req dto.CreateBookingRequest) (*dto.Creat
 			return nil, err
 		}
 
-		// TEST MODE: create a Payment row marked as held and mark booking as funded/matching.
+		// TESTING SHORT-CIRCUIT: skip external payment initiation and mark the
+		// booking as paid/held so the booking becomes visible to cleaners.
+		// This is a temporary change you asked for and should be reverted later.
 		payment := &models.Payment{
 			BookingID: booking.ID,
 			ClientID:  booking.ClientID,
 			Amount:    booking.TotalPrice,
 			Status:    PaymentStatusHeld,
-			Provider:  "stripe",
+			Provider:  "test",
 		}
+
 		if err := database.DB.Transaction(func(tx *gorm.DB) error {
 			if err := tx.Create(payment).Error; err != nil {
 				return err
@@ -636,19 +639,25 @@ func CreateBooking(clientID uuid.UUID, req dto.CreateBookingRequest) (*dto.Creat
 			if err := incrementClientTotalSpent(tx, booking.ClientID, payment.Amount); err != nil {
 				return err
 			}
-			if err := TransitionBookingStatus(tx, &booking, string(dto.BookingStatusPaymentHeld), "test: skip payment, mark held", "system"); err != nil {
+			if err := TransitionBookingStatus(tx, &booking, string(dto.BookingStatusPaymentHeld), "test: mark paid", "system"); err != nil {
 				return err
 			}
-			if err := TransitionBookingStatus(tx, &booking, string(dto.BookingStatusMatching), "test: skip payment, mark matching", "system"); err != nil {
+			if err := TransitionBookingStatus(tx, &booking, string(dto.BookingStatusMatching), "test: matching after test payment", "system"); err != nil {
 				return err
 			}
 			return nil
 		}); err != nil {
-			return nil, fmt.Errorf("marking booking paid for test: %w", err)
+			return nil, fmt.Errorf("marking booking paid: %w", err)
 		}
-		// Trigger matching engine as if payment completed
+
+		// Trigger matching once money is (virtually) held.
 		InvokeMatchingEngineAsync(booking.ID)
-		paymentResp := &dto.InitiatePaymentResponse{BookingID: booking.ID.String(), PaymentStatus: "paid", Charged: true}
+
+		paymentResp := &dto.InitiatePaymentResponse{
+			BookingID:     booking.ID.String(),
+			PaymentStatus: "paid",
+			Charged:       true,
+		}
 		return buildCreateBookingResponse(clientID, booking.ID, paymentResp)
 	}
 
@@ -700,38 +709,10 @@ func CreateBooking(clientID uuid.UUID, req dto.CreateBookingRequest) (*dto.Creat
 		return nil, fmt.Errorf("creating booking: %w", err)
 	}
 
-	// TEST MODE: create a Payment row marked as held and mark booking as funded/matching.
-	payment := &models.Payment{
-		BookingID: booking.ID,
-		ClientID:  booking.ClientID,
-		Amount:    booking.TotalPrice,
-		Status:    PaymentStatusHeld,
-		Provider:  "stripe",
+	paymentResp, err := InitiatePaymentForBooking(clientID, booking.ID)
+	if err != nil {
+		return nil, fmt.Errorf("initiating payment: %w", err)
 	}
-	if err := database.DB.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Create(payment).Error; err != nil {
-			return err
-		}
-		booking.PaymentID = &payment.ID
-		if err := tx.Save(booking).Error; err != nil {
-			return err
-		}
-		if err := incrementClientTotalSpent(tx, booking.ClientID, payment.Amount); err != nil {
-			return err
-		}
-		if err := TransitionBookingStatus(tx, booking, string(dto.BookingStatusPaymentHeld), "test: skip payment, mark held", "system"); err != nil {
-			return err
-		}
-		if err := TransitionBookingStatus(tx, booking, string(dto.BookingStatusMatching), "test: skip payment, mark matching", "system"); err != nil {
-			return err
-		}
-		return nil
-	}); err != nil {
-		return nil, fmt.Errorf("marking booking paid for test: %w", err)
-	}
-	// Trigger matching engine as if payment completed
-	InvokeMatchingEngineAsync(booking.ID)
-	paymentResp := &dto.InitiatePaymentResponse{BookingID: booking.ID.String(), PaymentStatus: "paid", Charged: true}
 	return buildCreateBookingResponse(clientID, booking.ID, paymentResp)
 }
 
