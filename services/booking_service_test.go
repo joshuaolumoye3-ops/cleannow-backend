@@ -289,12 +289,12 @@ func TestListBookingsIncludesCleanerAndRecurringMetadata(t *testing.T) {
 		t.Fatalf("creating service: %v", err)
 	}
 	if err := db.Create(&models.Booking{
-		ID:                 uuid.New(),
-		ClientID:           clientID,
-		CleanerID:          &cleanerID,
-		ServiceID:          serviceID,
-		AddressID:          uuid.New(),
-		RecurringSeriesID:  &seriesID,
+		ID:                uuid.New(),
+		ClientID:          clientID,
+		CleanerID:         &cleanerID,
+		ServiceID:         serviceID,
+		AddressID:         uuid.New(),
+		RecurringSeriesID: &seriesID,
 		Status:            string(dto.BookingStatusConfirmed),
 		Frequency:         "weekly",
 		ScheduledDate:     time.Now().AddDate(0, 0, 2),

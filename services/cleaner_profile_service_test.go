@@ -117,3 +117,44 @@ func TestGetOwnProfileIncludesAddress(t *testing.T) {
 		t.Fatalf("expected lng 3.4, got %v", got)
 	}
 }
+
+func TestGetPublicProfileFallsBackToUserPhotoURL(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open("file::memory:?cache=shared"), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("opening sqlite db: %v", err)
+	}
+	if err := db.AutoMigrate(&models.User{}, &models.CleanerProfile{}); err != nil {
+		t.Fatalf("migrating schema: %v", err)
+	}
+
+	oldDB := database.DB
+	database.DB = db
+	t.Cleanup(func() {
+		database.DB = oldDB
+	})
+
+	user := models.User{
+		ID:              uuid.New(),
+		Email:           "photo@example.com",
+		FullName:        "John Cleaner",
+		ProfilePhotoURL: "https://cdn.example.com/cleaners/john.jpg",
+		Role:            models.RoleCleaner,
+	}
+	if err := db.Create(&user).Error; err != nil {
+		t.Fatalf("creating user: %v", err)
+	}
+
+	profile := models.CleanerProfile{UserID: user.ID, Status: "approved"}
+	if err := db.Create(&profile).Error; err != nil {
+		t.Fatalf("creating cleaner profile: %v", err)
+	}
+
+	out, err := GetPublicProfile(user.ID)
+	if err != nil {
+		t.Fatalf("getting public profile: %v", err)
+	}
+
+	if got := out["profile_photo_url"]; got != user.ProfilePhotoURL {
+		t.Fatalf("expected profile photo %q, got %#v", user.ProfilePhotoURL, got)
+	}
+}

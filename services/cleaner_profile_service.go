@@ -498,11 +498,19 @@ func GetPublicProfile(cleanerUserID uuid.UUID) (map[string]interface{}, error) {
 
 	var profile models.CleanerProfile
 	if err := db.First(&profile, "user_id = ?", cleanerUserID).Error; err != nil {
+		if err != gorm.ErrRecordNotFound {
+			return nil, err
+		}
 		return nil, fmt.Errorf("not found")
 	}
 
 	if profile.Status != "approved" {
 		return nil, fmt.Errorf("not found")
+	}
+
+	photoURL := strings.TrimSpace(user.ProfilePhotoURL)
+	if photoURL == "" && profile.ProfilePhotoURL != nil {
+		photoURL = strings.TrimSpace(*profile.ProfilePhotoURL)
 	}
 
 	// services: id + name so the frontend can key/icon-map them reliably
@@ -550,7 +558,7 @@ func GetPublicProfile(cleanerUserID uuid.UUID) (map[string]interface{}, error) {
 	out := map[string]interface{}{
 		"id":                   cleanerUserID.String(),
 		"full_name":            user.FullName,
-		"profile_photo_url":    profile.ProfilePhotoURL,
+		"profile_photo_url":    photoURL,
 		"bio":                  profile.Bio,
 		"average_rating":       profile.AverageRating,
 		"total_jobs_completed": profile.TotalJobsCompleted,
