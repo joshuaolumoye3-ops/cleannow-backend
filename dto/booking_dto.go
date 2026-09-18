@@ -114,6 +114,8 @@ type BookingListItem struct {
 	Status             string   `json:"status"`
 	TotalPrice         int64    `json:"total_price"`
 	CustomDates        []string `json:"custom_dates,omitempty"`
+	CleanerName        string   `json:"cleaner_name,omitempty"`
+	RecurringSeriesID  *string  `json:"recurring_series_id,omitempty"`
 }
 
 type BookingCleanerSummary struct {
@@ -148,6 +150,7 @@ type BookingDetailResponse struct {
 	TotalPrice         int64                  `json:"total_price"`
 	Extras             []BookingExtraResponse `json:"extras"`
 	PaymentID          *string                `json:"payment_id,omitempty"`
+	RecurringSeriesID  *string                `json:"recurring_series_id,omitempty"`
 	// cleaner_id kept for backward compatibility — prefer `cleaner` going forward.
 	CleanerID *string `json:"cleaner_id,omitempty"`
 	// Always present once a cleaner is matched; nil (→ omitted) while unassigned.

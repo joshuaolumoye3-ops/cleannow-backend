@@ -569,26 +569,39 @@ func GetPublicProfile(cleanerUserID uuid.UUID) (map[string]interface{}, error) {
 
 func getBookingCleanerSummary(cleanerID uuid.UUID) (*dto.BookingCleanerSummary, error) {
 	var user models.User
-	if err := database.DB.Select("full_name").First(&user, "id = ?", cleanerID).Error; err != nil {
+	if err := database.DB.Select("full_name, profile_photo_url").First(&user, "id = ?", cleanerID).Error; err != nil {
 		return nil, err
 	}
+
+	profilePhotoURL := func() *string {
+		if strings.TrimSpace(user.ProfilePhotoURL) == "" {
+			return nil
+		}
+		value := user.ProfilePhotoURL
+		return &value
+	}()
 
 	var profile models.CleanerProfile
 	if err := database.DB.Where("user_id = ?", cleanerID).First(&profile).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			// cleaner assigned but has no profile row yet — degrade gracefully
+			// cleaner assigned but has no profile row yet — degrade gracefully while
+			// still surfacing any user-uploaded profile photo.
 			return &dto.BookingCleanerSummary{
-				ID:       cleanerID.String(),
-				FullName: user.FullName,
+				ID:              cleanerID.String(),
+				FullName:        user.FullName,
+				ProfilePhotoURL: profilePhotoURL,
 			}, nil
 		}
 		return nil, err
+	}
+	if profile.ProfilePhotoURL != nil && strings.TrimSpace(*profile.ProfilePhotoURL) != "" {
+		profilePhotoURL = profile.ProfilePhotoURL
 	}
 
 	return &dto.BookingCleanerSummary{
 		ID:                 cleanerID.String(),
 		FullName:           user.FullName,
-		ProfilePhotoURL:    profile.ProfilePhotoURL,
+		ProfilePhotoURL:    profilePhotoURL,
 		AverageRating:      profile.AverageRating,
 		TotalJobsCompleted: int64(profile.TotalJobsCompleted),
 		ResponseRate:       int(profile.ResponseRate),

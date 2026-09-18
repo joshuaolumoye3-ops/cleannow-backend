@@ -246,6 +246,130 @@ func TestBookingStatusesForFilter(t *testing.T) {
 	})
 }
 
+func TestListBookingsIncludesCleanerAndRecurringMetadata(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open("file:"+uuid.NewString()+"?mode=memory&cache=shared"), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("opening sqlite db: %v", err)
+	}
+	if err := db.AutoMigrate(&models.Service{}, &models.Booking{}); err != nil {
+		t.Fatalf("migrating models: %v", err)
+	}
+	if err := db.Exec(`CREATE TABLE users (
+		id TEXT PRIMARY KEY,
+		email TEXT NOT NULL,
+		password_hash TEXT,
+		full_name TEXT NOT NULL,
+		phone TEXT,
+		role TEXT NOT NULL DEFAULT 'client',
+		email_verified INTEGER DEFAULT 0,
+		is_active INTEGER DEFAULT 1,
+		suspension_reason TEXT,
+		provider TEXT DEFAULT 'local',
+		provider_id TEXT,
+		profile_photo_url TEXT,
+		created_at DATETIME,
+		updated_at DATETIME,
+		deleted_at DATETIME
+	)`).Error; err != nil {
+		t.Fatalf("creating users table: %v", err)
+	}
+	originalDB := database.DB
+	database.DB = db
+	defer func() { database.DB = originalDB }()
+
+	clientID := uuid.New()
+	cleanerID := uuid.New()
+	seriesID := uuid.New()
+	serviceID := uuid.New()
+
+	if err := db.Create(&models.User{ID: cleanerID, Email: "cleaner@example.com", FullName: "Maria Silva", Role: models.RoleCleaner}).Error; err != nil {
+		t.Fatalf("creating cleaner user: %v", err)
+	}
+	if err := db.Create(&models.Service{ID: serviceID, Name: "Deep Cleaning", BasePrice: 15000, IsActive: true}).Error; err != nil {
+		t.Fatalf("creating service: %v", err)
+	}
+	if err := db.Create(&models.Booking{
+		ID:                 uuid.New(),
+		ClientID:           clientID,
+		CleanerID:          &cleanerID,
+		ServiceID:          serviceID,
+		AddressID:          uuid.New(),
+		RecurringSeriesID:  &seriesID,
+		Status:            string(dto.BookingStatusConfirmed),
+		Frequency:         "weekly",
+		ScheduledDate:     time.Now().AddDate(0, 0, 2),
+		ScheduledTime:     "10:00",
+		TotalPrice:        12345,
+		BasePrice:         12000,
+		ExtrasTotal:       0,
+		PromoDiscount:     0,
+		BringOwnSupplies:  false,
+		CustomDates:       "[]",
+	}).Error; err != nil {
+		t.Fatalf("creating booking: %v", err)
+	}
+
+	resp, err := ListBookings(clientID, "upcoming", 1, 20)
+	if err != nil {
+		t.Fatalf("listing bookings: %v", err)
+	}
+	if len(resp.Items) != 1 {
+		t.Fatalf("expected 1 booking, got %d", len(resp.Items))
+	}
+	if resp.Items[0].CleanerName != "Maria Silva" {
+		t.Fatalf("cleaner name = %q, want %q", resp.Items[0].CleanerName, "Maria Silva")
+	}
+	if resp.Items[0].RecurringSeriesID == nil || *resp.Items[0].RecurringSeriesID != seriesID.String() {
+		t.Fatalf("recurring_series_id = %#v, want %q", resp.Items[0].RecurringSeriesID, seriesID.String())
+	}
+}
+
+func TestGetBookingCleanerSummaryFallsBackToUserPhoto(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open("file:"+uuid.NewString()+"?mode=memory&cache=shared"), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("opening sqlite db: %v", err)
+	}
+	if err := db.AutoMigrate(&models.CleanerProfile{}); err != nil {
+		t.Fatalf("migrating models: %v", err)
+	}
+	if err := db.Exec(`CREATE TABLE users (
+		id TEXT PRIMARY KEY,
+		email TEXT NOT NULL,
+		password_hash TEXT,
+		full_name TEXT NOT NULL,
+		phone TEXT,
+		role TEXT NOT NULL DEFAULT 'client',
+		email_verified INTEGER DEFAULT 0,
+		is_active INTEGER DEFAULT 1,
+		suspension_reason TEXT,
+		provider TEXT DEFAULT 'local',
+		provider_id TEXT,
+		profile_photo_url TEXT,
+		created_at DATETIME,
+		updated_at DATETIME,
+		deleted_at DATETIME
+	)`).Error; err != nil {
+		t.Fatalf("creating users table: %v", err)
+	}
+	originalDB := database.DB
+	database.DB = db
+	defer func() { database.DB = originalDB }()
+
+	cleanerID := uuid.New()
+	photoURL := "https://cdn.example.com/cleaner.jpg"
+	if err := db.Create(&models.User{ID: cleanerID, Email: "fallback@example.com", FullName: "Alex Jones", ProfilePhotoURL: photoURL, Role: models.RoleCleaner}).Error; err != nil {
+		t.Fatalf("creating user: %v", err)
+	}
+
+	summary, err := getBookingCleanerSummary(cleanerID)
+	if err != nil {
+		t.Fatalf("getBookingCleanerSummary: %v", err)
+	}
+	if summary.ProfilePhotoURL == nil || *summary.ProfilePhotoURL != photoURL {
+		t.Fatalf("ProfilePhotoURL = %#v, want %q", summary.ProfilePhotoURL, photoURL)
+	}
+}
+
 func TestEvaluateCancellationUsesEarlyAndLatePolicy(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open("file::memory:?cache=shared"), &gorm.Config{})
 	if err != nil {

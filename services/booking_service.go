@@ -1077,10 +1077,40 @@ func ListBookings(clientID uuid.UUID, statusFilter string, page, limit int) (*dt
 	}
 
 	groupedBookings := collapseCustomBookingRows(bookings)
+	groupedBookings = collapseRecurringSeriesRows(groupedBookings)
+
+	cleanerNames := map[string]string{}
+	cleanerIDs := make([]uuid.UUID, 0, len(groupedBookings))
+	for _, booking := range groupedBookings {
+		if booking.CleanerID != nil {
+			cleanerIDs = append(cleanerIDs, *booking.CleanerID)
+		}
+	}
+	if len(cleanerIDs) > 0 {
+		var rows []struct {
+			ID       uuid.UUID
+			FullName string
+		}
+		if err := database.DB.Table("users").Select("id, full_name").Where("id IN ?", cleanerIDs).Scan(&rows).Error; err == nil {
+			for _, row := range rows {
+				cleanerNames[row.ID.String()] = row.FullName
+			}
+		}
+	}
+
 	items := make([]dto.BookingListItem, 0, len(groupedBookings))
 	for _, booking := range groupedBookings {
 		serviceName, deutschName, _, _ := getServiceName(booking.ServiceID)
 		customDates, _ := parseBookingCustomDates(booking.CustomDates)
+		var recurringSeriesID *string
+		if booking.RecurringSeriesID != nil {
+			id := booking.RecurringSeriesID.String()
+			recurringSeriesID = &id
+		}
+		cleanerName := ""
+		if booking.CleanerID != nil {
+			cleanerName = cleanerNames[booking.CleanerID.String()]
+		}
 		items = append(items, dto.BookingListItem{
 			ID:                 booking.ID.String(),
 			ServiceName:        serviceName,
@@ -1090,6 +1120,8 @@ func ListBookings(clientID uuid.UUID, statusFilter string, page, limit int) (*dt
 			Status:             booking.Status,
 			TotalPrice:         booking.TotalPrice,
 			CustomDates:        customDates,
+			CleanerName:        cleanerName,
+			RecurringSeriesID:  recurringSeriesID,
 		})
 	}
 
@@ -1190,6 +1222,11 @@ func GetBookingDetail(clientID, bookingID uuid.UUID) (*dto.BookingDetailResponse
 			customDates = parsed
 		}
 	}
+	var recurringSeriesID *string
+	if booking.RecurringSeriesID != nil {
+		id := booking.RecurringSeriesID.String()
+		recurringSeriesID = &id
+	}
 	return &dto.BookingDetailResponse{
 		ID:                        booking.ID.String(),
 		Status:                    booking.Status,
@@ -1223,6 +1260,7 @@ func GetBookingDetail(clientID, bookingID uuid.UUID) (*dto.BookingDetailResponse
 		TotalPrice:         booking.TotalPrice,
 		Extras:             extras,
 		PaymentID:          paymentID,
+		RecurringSeriesID:  recurringSeriesID,
 		CleanerID:          cleanerID,
 		Cleaner:            cleanerSummary,
 		AutoFundEnabled:    autoFundEnabled,
