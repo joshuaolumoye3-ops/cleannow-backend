@@ -85,9 +85,11 @@ func processDueAutoFundBookings() error {
 		string(dto.BookingStatusPendingPayment),
 		string(dto.BookingStatusPaymentFailed),
 	}
-	if err := database.DB.
-		Where("auto_fund_enabled = ? AND status IN ? AND frequency IN ?", true, statusSet, []string{"weekly", "biweekly", "bi_weekly", "monthly"}).
-		Find(&bookings).Error; err != nil {
+	if err := database.DB.Table("bookings").
+		Select("bookings.*").
+		Joins("JOIN recurring_series ON recurring_series.id = bookings.recurring_series_id").
+		Where("bookings.auto_fund_enabled = ? AND recurring_series.status = ? AND bookings.status IN ? AND bookings.frequency IN ?", true, models.RecurringSeriesStatusActive, statusSet, []string{"weekly", "biweekly", "bi_weekly", "monthly"}).
+		Scan(&bookings).Error; err != nil {
 		return fmt.Errorf("querying due auto-fund bookings: %w", err)
 	}
 
@@ -119,6 +121,19 @@ func attemptAutoChargeForBooking(booking models.Booking, loc *time.Location) err
 	now := time.Now().In(loc)
 	if !bookingAutoFundDue(booking, scheduledAt, now) {
 		return nil
+	}
+
+	if booking.RecurringSeriesID != nil {
+		var series models.RecurringSeries
+		if err := database.DB.First(&series, "id = ?", *booking.RecurringSeriesID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil
+			}
+			return err
+		}
+		if series.Status != models.RecurringSeriesStatusActive {
+			return nil
+		}
 	}
 
 	if booking.Status == string(dto.BookingStatusPaymentHeld) || booking.Status == string(dto.BookingStatusMatching) ||

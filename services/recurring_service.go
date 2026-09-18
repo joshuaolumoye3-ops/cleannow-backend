@@ -126,6 +126,9 @@ func GenerateUpcomingBookings(seriesID string, count int, db *gorm.DB) error {
 	if err := db.First(&series, "id = ?", sID).Error; err != nil {
 		return err
 	}
+	if series.Status != models.RecurringSeriesStatusActive {
+		return nil
+	}
 
 	var snapshots []recurringExtraSnapshot
 	snapshotText := strings.TrimSpace(series.ExtrasSnapshot)

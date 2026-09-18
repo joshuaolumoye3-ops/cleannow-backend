@@ -145,6 +145,55 @@ func TestBookingAutoFundDueWindow(t *testing.T) {
 	}
 }
 
+func TestGenerateUpcomingBookingsSkipsCancelledSeries(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open("file::memory:?cache=shared"), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("opening sqlite db: %v", err)
+	}
+	if err := db.AutoMigrate(&models.Service{}, &models.RecurringSeries{}, &models.Booking{}); err != nil {
+		t.Fatalf("migrating models: %v", err)
+	}
+
+	originalDB := database.DB
+	database.DB = db
+	defer func() { database.DB = originalDB }()
+
+	serviceID := uuid.New()
+	if err := db.Create(&models.Service{ID: serviceID, Name: "Deep Cleaning", BasePrice: 15000, IsActive: true}).Error; err != nil {
+		t.Fatalf("creating service: %v", err)
+	}
+
+	seriesID := uuid.New()
+	if err := db.Create(&models.RecurringSeries{
+		ID:                 seriesID,
+		ClientID:           uuid.New(),
+		ServiceID:          serviceID,
+		AddressID:          uuid.New(),
+		Frequency:          "weekly",
+		DayOfWeek:          int(time.Monday),
+		PreferredTime:      "10:00",
+		ExtrasSnapshot:     "[]",
+		Status:             models.RecurringSeriesStatusCancelled,
+		NextGenerationDate: time.Now().AddDate(0, 0, 1),
+		AutoFundEnabled:    true,
+		AutoFundLeadHours:  24,
+	}).Error; err != nil {
+		t.Fatalf("creating cancelled recurring series: %v", err)
+	}
+
+	if err := GenerateUpcomingBookings(seriesID.String(), 1, db); err != nil {
+		t.Fatalf("cancelled series should not fail generation check: %v", err)
+	}
+
+	var count int64
+	if err := db.Model(&models.Booking{}).Where("recurring_series_id = ?", seriesID).Count(&count).Error; err != nil {
+		t.Fatalf("counting bookings: %v", err)
+	}
+	if count != 0 {
+		t.Fatalf("cancelled recurring series must not generate new booking occurrences; got %d", count)
+	}
+}
+
 func TestBookingStatusAfterReview(t *testing.T) {
 	tests := []struct {
 		name   string
