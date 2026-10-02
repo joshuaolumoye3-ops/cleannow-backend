@@ -296,10 +296,14 @@ type BookingConfigResponse struct {
 // shown in the confirmation popup can never drift from what actually gets
 // charged when they confirm.
 type CancellationPreviewResponse struct {
-	WaiveFirstCancellation   bool  `json:"waive_first_cancellation"`
-	IsFirstCancellation      bool  `json:"is_first_cancellation"`
-	EarlyCancellationWindowH int   `json:"early_cancellation_window_hours"`
-	EarlyCancellationFee     int64 `json:"early_cancellation_fee_amount"`
+	WaiveFirstCancellation   bool   `json:"waive_first_cancellation"`
+	IsFirstCancellation      bool   `json:"is_first_cancellation"`
+	EarlyCancellationWindowH int    `json:"early_cancellation_window_hours"`
+	EarlyCancellationFee     int64  `json:"early_cancellation_fee_amount"`
+	LateCancellationWindowH  int    `json:"late_cancellation_window_hours"`
+	LateCancellationFee      int64  `json:"late_cancellation_fee_amount"`
+	CanCancel                bool   `json:"can_cancel"`
+	CancellationReason       string `json:"cancellation_reason,omitempty"`
 	// FeeApplies / EstimatedFee reflect the actual outcome of cancelling
 	// this specific booking right now, factoring in first-cancellation
 	// waiver and how close the scheduled time is — use these two to decide
@@ -307,5 +311,7 @@ type CancellationPreviewResponse struct {
 	// building custom copy if needed.
 	FeeApplies   bool   `json:"fee_applies"`
 	EstimatedFee int64  `json:"estimated_fee"`
+	PaidAmount   int64  `json:"paid_amount"`
+	RefundAmount int64  `json:"refund_amount"`
 	Currency     string `json:"currency"`
 }

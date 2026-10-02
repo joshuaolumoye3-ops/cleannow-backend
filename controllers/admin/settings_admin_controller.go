@@ -27,11 +27,11 @@ type adminPlatformSettingsUpdateRequest struct {
 	// ExpressJobSurchargeAmount: currency string, e.g. "15.00".
 	ExpressJobSurchargeAmount *string `json:"express_job_surcharge_amount" binding:"omitempty,numeric"`
 	// Cancellation
-	EarlyCancellationWindowHours *int    `json:"early_cancellation_window_hours"`
-	EarlyCancellationFeeAmount   *string `json:"early_cancellation_fee_amount"`
-	LateCancellationWindowHours  *int    `json:"late_cancellation_window_hours"`
-	FreeCancellationWindowHours  *int    `json:"free_cancellation_window_hours"`
-	LateCancellationFeeAmount    *string `json:"late_cancellation_fee_amount"`
+	EarlyCancellationWindowHours *int    `json:"early_cancellation_window_hours" binding:"omitempty,gte=0,lte=87600"`
+	EarlyCancellationFeeAmount   *string `json:"early_cancellation_fee_amount" binding:"omitempty,numeric"`
+	LateCancellationWindowHours  *int    `json:"late_cancellation_window_hours" binding:"omitempty,gte=0,lte=87600"`
+	FreeCancellationWindowHours  *int    `json:"free_cancellation_window_hours" binding:"omitempty,gte=0,lte=87600"`
+	LateCancellationFeeAmount    *string `json:"late_cancellation_fee_amount" binding:"omitempty,numeric"`
 	FeeSplitCleanerPercent       *string `json:"fee_split_cleaner_percent"`
 	FeeSplitPlatformPercent      *string `json:"fee_split_platform_percent"`
 	WaiveFirstCancellation       *bool   `json:"waive_first_cancellation"`
@@ -84,12 +84,12 @@ func UpdateAdminPlatformSettings(c *gin.Context) {
 		Timezone:     req.Timezone,
 		Currency:     req.Currency,
 		// Booking
-		ExpiryTimeMinutes:   req.ExpiryTimeMinutes,
-		MaxAdvanceDays:      req.MaxAdvanceDays,
-		MinLeadTimeHours:    req.MinLeadTimeHours,
-		AllowRecurring:      req.AllowRecurring,
-		AllowSameDay:        req.AllowSameDay,
-		ExpressJobSurcharge: req.ExpressJobSurcharge,
+		ExpiryTimeMinutes:         req.ExpiryTimeMinutes,
+		MaxAdvanceDays:            req.MaxAdvanceDays,
+		MinLeadTimeHours:          req.MinLeadTimeHours,
+		AllowRecurring:            req.AllowRecurring,
+		AllowSameDay:              req.AllowSameDay,
+		ExpressJobSurcharge:       req.ExpressJobSurcharge,
 		ExpressJobSurchargeAmount: req.ExpressJobSurchargeAmount,
 		// Cancellation
 		EarlyCancellationWindowHours: req.EarlyCancellationWindowHours,

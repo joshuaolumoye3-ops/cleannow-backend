@@ -41,6 +41,7 @@ func Migrate() {
 		&models.Notification{},
 		&models.NotificationBroadcast{},
 		&models.NotificationSettings{},
+		&models.PushDevice{},
 		&models.PlatformSettings{},
 		&models.Payout{},
 		&models.ChatMessage{},

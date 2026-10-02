@@ -1,7 +1,9 @@
 package services
 
 import (
+	"errors"
 	"fmt"
+	"html"
 	"log"
 	"math"
 	"sort"
@@ -62,6 +64,9 @@ func TriggerMatchingEngine(bookingID uuid.UUID) (int, error) {
 	if err := database.DB.First(&address, "id = ?", booking.AddressID).Error; err != nil {
 		return 0, err
 	}
+	if !validGeoCoordinates(address.Lat, address.Lng) {
+		return 0, errors.New("booking address does not have valid coordinates")
+	}
 
 	serviceCleanerMap, err := fetchCleanerServiceMap(booking.ServiceID)
 	if err != nil {
@@ -86,6 +91,9 @@ func TriggerMatchingEngine(bookingID uuid.UUID) (int, error) {
 	}
 
 	for _, cp := range cleaners {
+		if !validGeoCoordinates(cp.BaseLat, cp.BaseLng) || cp.WorkRadiusKM <= 0 {
+			continue
+		}
 		if serviceFilterEnabled {
 			if !serviceCleanerMap[cp.UserID] {
 				continue
@@ -115,7 +123,9 @@ func TriggerMatchingEngine(bookingID uuid.UUID) (int, error) {
 		}
 
 		var existing int64
-		database.DB.Model(&models.BookingNotification{}).Where("booking_id = ? AND cleaner_id = ?", booking.ID, cp.UserID).Count(&existing)
+		database.DB.Model(&models.BookingNotification{}).
+			Where("booking_id = ? AND cleaner_id = ? AND status IN ?", booking.ID, cp.UserID, []string{"sent", "accepted"}).
+			Count(&existing)
 		if existing > 0 {
 			continue
 		}
@@ -187,22 +197,54 @@ func TriggerMatchingEngine(bookingID uuid.UUID) (int, error) {
 	log.Printf("[matching] found %d eligible cleaners, notified %d for booking=%s", len(candidates), notifiedCount, booking.ID)
 
 	for _, cand := range selected {
-		if err := DispatchNotification(DispatchParams{
+		params := DispatchParams{
 			UserID:    cand.CleanerID.String(),
 			EventType: models.EventJobSuggestionReceived,
 			Title:     "New job suggestion",
-			Body:      fmt.Sprintf("A new cleaning job is available for %s at %s.", booking.ScheduledDate, booking.ScheduledTime),
+			Body:      fmt.Sprintf("A new cleaning job is available in %s on %s at %s.", address.City, booking.ScheduledDate.Format("2006-01-02"), booking.ScheduledTime),
 			Data: map[string]interface{}{
 				"booking_id":     booking.ID.String(),
 				"scheduled_date": booking.ScheduledDate,
 				"scheduled_time": booking.ScheduledTime,
 			},
-		}, database.DB); err != nil {
+		}
+		if err := DispatchNotification(params, database.DB); err != nil {
 			log.Printf("[matching] failed to dispatch notification to cleaner=%s booking=%s: %v", cand.CleanerID, booking.ID, err)
+		}
+		if err := sendCleanerJobOpportunityEmail(cand.CleanerID, booking, address); err != nil {
+			log.Printf("[matching] failed to email cleaner=%s booking=%s: %v", cand.CleanerID, booking.ID, err)
 		}
 	}
 
 	return notifiedCount, nil
+}
+
+func validGeoCoordinates(latitude, longitude float64) bool {
+	return latitude >= -90 && latitude <= 90 && longitude >= -180 && longitude <= 180 && !(latitude == 0 && longitude == 0)
+}
+
+func sendCleanerJobOpportunityEmail(cleanerID uuid.UUID, booking models.Booking, address models.Address) error {
+	var settings models.NotificationSettings
+	if err := database.DB.Where("user_id = ?", cleanerID).First(&settings).Error; err != nil {
+		return fmt.Errorf("loading cleaner notification preferences: %w", err)
+	}
+	if !settings.EmailEnabled {
+		return nil
+	}
+	var user models.User
+	if err := database.DB.Where("id = ? AND role = ? AND is_active = ?", cleanerID, models.RoleCleaner, true).First(&user).Error; err != nil {
+		return fmt.Errorf("loading active cleaner email: %w", err)
+	}
+	var service models.Service
+	if err := database.DB.Select("name").First(&service, "id = ?", booking.ServiceID).Error; err != nil {
+		return fmt.Errorf("loading service name for cleaner email: %w", err)
+	}
+	date := html.EscapeString(booking.ScheduledDate.Format("Monday, 02 January 2006"))
+	timeText := html.EscapeString(booking.ScheduledTime)
+	city := html.EscapeString(address.City)
+	serviceName := html.EscapeString(service.Name)
+	body := fmt.Sprintf("<p>A new cleaning job matching your service area and availability is available.</p><p><strong>%s</strong><br>%s at %s<br>%s</p><p>Open CleanNow to review and respond to this job offer.</p>", serviceName, date, timeText, city)
+	return sendEmail(user.Email, "New cleaning job available", body)
 }
 
 // SweepExpiredNotifications expires sent notifications and re-runs matching when appropriate.

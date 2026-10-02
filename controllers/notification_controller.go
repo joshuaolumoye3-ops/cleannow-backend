@@ -19,6 +19,27 @@ type notificationSettingsRequest struct {
 	PromotionsEnabled *bool `json:"promotions_enabled"`
 }
 
+type registerPushTokenRequest struct {
+	Token string `json:"token" binding:"required,min=20,max=255"`
+}
+
+func RegisterPushToken(c *gin.Context) {
+	userID, err := getUserIDFromContext(c)
+	if err != nil {
+		utils.Fail(c, http.StatusUnauthorized, "unauthorized", nil)
+		return
+	}
+	var req registerPushTokenRequest
+	if !bindJSON(c, &req) {
+		return
+	}
+	if err := services.RegisterExpoPushDevice(userID.String(), req.Token, nil); err != nil {
+		utils.BadRequest(c, err.Error(), nil)
+		return
+	}
+	utils.Success(c, http.StatusOK, "push token registered", nil)
+}
+
 func GetNotifications(c *gin.Context) {
 	userID, err := getUserIDFromContext(c)
 	if err != nil {

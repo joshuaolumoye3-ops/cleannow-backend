@@ -1,10 +1,15 @@
 package services
 
 import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/cleaners/cleannow-backend/config"
 	"github.com/cleaners/cleannow-backend/database"
 	"github.com/cleaners/cleannow-backend/dto"
 	"github.com/cleaners/cleannow-backend/models"
@@ -51,6 +56,72 @@ func TestNormalizeCancellationReason(t *testing.T) {
 
 	if got := normalizeCancellationReason(""); got != "" {
 		t.Fatalf("normalizeCancellationReason() = %q, want empty string", got)
+	}
+}
+
+func TestIsReschedulableUnassignedBookingStatus(t *testing.T) {
+	for _, status := range []string{
+		string(dto.BookingStatusPaymentHeld),
+		string(dto.BookingStatusMatching),
+		string(dto.BookingStatusNotified),
+		string(dto.BookingStatusUnassignedAdminEsc),
+		string(dto.BookingStatusConfirmed),
+	} {
+		if !isReschedulableUnassignedBookingStatus(status) {
+			t.Errorf("status %q should be reschedulable when unassigned", status)
+		}
+	}
+	for _, status := range []string{
+		string(dto.BookingStatusDraft),
+		string(dto.BookingStatusPendingPayment),
+		string(dto.BookingStatusInProgress),
+		string(dto.BookingStatusCompleted),
+		string(dto.BookingStatusCancelledFullRefund),
+	} {
+		if isReschedulableUnassignedBookingStatus(status) {
+			t.Errorf("status %q must not be reschedulable", status)
+		}
+	}
+}
+
+func TestUnassignedBookingReminderDueWindow(t *testing.T) {
+	loc := time.UTC
+	now := time.Date(2026, time.October, 1, 12, 0, 0, 0, loc)
+	tests := []struct {
+		name       string
+		hoursAhead int
+		status     string
+		assigned   bool
+		wantDue    bool
+	}{
+		{name: "within 24 hours", hoursAhead: 12, status: string(dto.BookingStatusMatching), wantDue: true},
+		{name: "at 24 hours", hoursAhead: 24, status: string(dto.BookingStatusNotified), wantDue: true},
+		{name: "outside 24 hours", hoursAhead: 25, status: string(dto.BookingStatusMatching), wantDue: false},
+		{name: "already passed", hoursAhead: -1, status: string(dto.BookingStatusMatching), wantDue: false},
+		{name: "wrong status", hoursAhead: 12, status: string(dto.BookingStatusDraft), wantDue: false},
+		{name: "cleaner assigned", hoursAhead: 12, status: string(dto.BookingStatusMatching), assigned: true, wantDue: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			scheduled := now.Add(time.Duration(tt.hoursAhead) * time.Hour)
+			var cleanerID *uuid.UUID
+			if tt.assigned {
+				id := uuid.New()
+				cleanerID = &id
+			}
+			booking := &models.Booking{
+				Status: tt.status, CleanerID: cleanerID,
+				ScheduledDate: time.Date(scheduled.Year(), scheduled.Month(), scheduled.Day(), 0, 0, 0, 0, loc),
+				ScheduledTime: scheduled.Format("15:04"),
+			}
+			got, err := isUnassignedBookingReminderDue(booking, now, loc)
+			if err != nil {
+				t.Fatalf("isUnassignedBookingReminderDue() error = %v", err)
+			}
+			if got != tt.wantDue {
+				t.Fatalf("isUnassignedBookingReminderDue() = %v, want %v", got, tt.wantDue)
+			}
+		})
 	}
 }
 
@@ -273,6 +344,13 @@ func TestListBookingsIncludesCleanerAndRecurringMetadata(t *testing.T) {
 	)`).Error; err != nil {
 		t.Fatalf("creating users table: %v", err)
 	}
+	if err := db.Exec(`CREATE TABLE client_profiles (
+		id CHAR(36) PRIMARY KEY,
+		user_id CHAR(36) NOT NULL,
+		total_spent INTEGER NOT NULL DEFAULT 0
+	)`).Error; err != nil {
+		t.Fatalf("creating client_profiles table: %v", err)
+	}
 	originalDB := database.DB
 	database.DB = db
 	defer func() { database.DB = originalDB }()
@@ -370,102 +448,222 @@ func TestGetBookingCleanerSummaryFallsBackToUserPhoto(t *testing.T) {
 	}
 }
 
-func TestEvaluateCancellationUsesEarlyAndLatePolicy(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file::memory:?cache=shared"), &gorm.Config{})
-	if err != nil {
-		t.Fatalf("opening sqlite db: %v", err)
-	}
-	if err := db.AutoMigrate(&models.PlatformSettings{}, &models.Booking{}); err != nil {
-		t.Fatalf("migrating models: %v", err)
-	}
-	originalDB := database.DB
-	database.DB = db
-	defer func() { database.DB = originalDB }()
-
-	settings := models.PlatformSettings{
+func TestEvaluateCancellationUsesConfiguredEarlyAndLateBands(t *testing.T) {
+	now := time.Date(2026, time.November, 1, 0, 0, 0, 0, time.UTC)
+	settings := &models.PlatformSettings{
+		Timezone:                     "UTC",
 		EarlyCancellationWindowHours: 24,
-		EarlyCancellationFeeAmount:   "10.00",
-		LateCancellationWindowHours:  6,
-		LateCancellationFeeAmount:    "20.00",
-		WaiveFirstCancellation:       false,
-	}
-	if err := db.Create(&settings).Error; err != nil {
-		t.Fatalf("creating settings: %v", err)
+		EarlyCancellationFeeAmount:   "50.00",
+		LateCancellationWindowHours:  2000,
+		LateCancellationFeeAmount:    "70.00",
 	}
 
-	booking := &models.Booking{
-		ID:            uuid.New(),
-		ClientID:      uuid.New(),
-		Status:        string(dto.BookingStatusConfirmed),
-		ScheduledDate: time.Now().Add(3 * time.Hour),
-		ScheduledTime: "10:00",
-		TotalPrice:    10000,
+	tests := []struct {
+		name       string
+		hoursUntil int
+		paidAmount int64
+		wantRefund int64
+		wantFee    int64
+		wantStatus string
+	}{
+		{name: "early fee inside early window", hoursUntil: 12, paidAmount: 200, wantRefund: 150, wantFee: 50, wantStatus: string(dto.BookingStatusCancelledWithFee)},
+		{name: "no fee between windows", hoursUntil: 100, paidAmount: 200, wantRefund: 200, wantFee: 0, wantStatus: string(dto.BookingStatusCancelledFullRefund)},
+		{name: "late fee beyond late window", hoursUntil: 2001, paidAmount: 200, wantRefund: 130, wantFee: 70, wantStatus: string(dto.BookingStatusCancelledWithFee)},
+		{name: "fee is capped at payment", hoursUntil: 12, paidAmount: 30, wantRefund: 0, wantFee: 30, wantStatus: string(dto.BookingStatusCancelledWithFee)},
 	}
 
-	canCancel, status, refundAmount, feeDeducted, _, err := EvaluateCancellation(booking)
-	if err != nil {
-		t.Fatalf("EvaluateCancellation() error = %v", err)
-	}
-	if !canCancel {
-		t.Fatal("EvaluateCancellation() should allow cancellation")
-	}
-	if status != string(dto.BookingStatusCancelledWithFee) {
-		t.Fatalf("EvaluateCancellation() status = %q, want %q", status, string(dto.BookingStatusCancelledWithFee))
-	}
-	if refundAmount != 8000 {
-		t.Fatalf("EvaluateCancellation() refundAmount = %d, want 8000", refundAmount)
-	}
-	if feeDeducted != 2000 {
-		t.Fatalf("EvaluateCancellation() feeDeducted = %d, want 2000", feeDeducted)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			booking := &models.Booking{Status: string(dto.BookingStatusConfirmed), ScheduledDate: now.Add(time.Duration(tt.hoursUntil) * time.Hour), ScheduledTime: now.Add(time.Duration(tt.hoursUntil) * time.Hour).Format("15:04")}
+			canCancel, status, refundAmount, feeDeducted, _, err := evaluateCancellationPolicy(booking, tt.paidAmount, settings, now, false)
+			if err != nil {
+				t.Fatalf("evaluateCancellationPolicy() error = %v", err)
+			}
+			if !canCancel || status != tt.wantStatus || refundAmount != tt.wantRefund || feeDeducted != tt.wantFee {
+				t.Fatalf("policy = (%v, %q, %d, %d), want (true, %q, %d, %d)", canCancel, status, refundAmount, feeDeducted, tt.wantStatus, tt.wantRefund, tt.wantFee)
+			}
+		})
 	}
 }
 
-func TestEvaluateCancellationWaivesFirstCancellationFee(t *testing.T) {
-	db, err := gorm.Open(sqlite.Open("file::memory:?cache=shared"), &gorm.Config{})
+func TestEvaluateCancellationWaivesOnlyFirstCancellation(t *testing.T) {
+	now := time.Date(2026, time.November, 1, 0, 0, 0, 0, time.UTC)
+	booking := &models.Booking{Status: string(dto.BookingStatusConfirmed), ScheduledDate: now.Add(12 * time.Hour), ScheduledTime: now.Add(12 * time.Hour).Format("15:04")}
+	settings := &models.PlatformSettings{Timezone: "UTC", EarlyCancellationWindowHours: 24, EarlyCancellationFeeAmount: "50.00", LateCancellationWindowHours: 2000, LateCancellationFeeAmount: "70.00", WaiveFirstCancellation: true}
+
+	canCancel, status, refundAmount, feeDeducted, _, err := evaluateCancellationPolicy(booking, 200, settings, now, true)
+	if err != nil {
+		t.Fatalf("evaluateCancellationPolicy() error = %v", err)
+	}
+	if !canCancel || status != string(dto.BookingStatusCancelledFullRefund) || refundAmount != 200 || feeDeducted != 0 {
+		t.Fatalf("first cancellation policy = (%v, %q, %d, %d), want full refund of 200", canCancel, status, refundAmount, feeDeducted)
+	}
+
+	_, status, refundAmount, feeDeducted, _, err = evaluateCancellationPolicy(booking, 200, settings, now, false)
+	if err != nil {
+		t.Fatalf("evaluateCancellationPolicy() after waiver used error = %v", err)
+	}
+	if status != string(dto.BookingStatusCancelledWithFee) || refundAmount != 150 || feeDeducted != 50 {
+		t.Fatalf("subsequent cancellation policy = (%q, %d, %d), want (%q, 150, 50)", status, refundAmount, feeDeducted, string(dto.BookingStatusCancelledWithFee))
+	}
+}
+
+func TestCancelBookingRefundsThroughStripeAndRejectsReplay(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open("file:"+uuid.NewString()+"?mode=memory&cache=shared"), &gorm.Config{})
 	if err != nil {
 		t.Fatalf("opening sqlite db: %v", err)
 	}
-	if err := db.AutoMigrate(&models.PlatformSettings{}, &models.Booking{}); err != nil {
+	if err := db.AutoMigrate(
+		&models.PlatformSettings{}, &models.Booking{},
+		&models.Payment{}, &models.Refund{}, &models.BookingStatusLog{}, &models.Notification{},
+		&models.NotificationSettings{},
+	); err != nil {
 		t.Fatalf("migrating models: %v", err)
 	}
+	if err := db.Exec(`CREATE TABLE users (
+		id CHAR(36) PRIMARY KEY,
+		email TEXT NOT NULL,
+		password_hash TEXT,
+		full_name TEXT NOT NULL,
+		phone TEXT,
+		role TEXT NOT NULL,
+		email_verified BOOLEAN,
+		is_active BOOLEAN,
+		suspension_reason TEXT,
+		provider TEXT,
+		provider_id TEXT,
+		profile_photo_url TEXT,
+		created_at DATETIME,
+		updated_at DATETIME,
+		deleted_at DATETIME
+	)`).Error; err != nil {
+		t.Fatalf("creating users table: %v", err)
+	}
+	if err := db.Exec(`CREATE TABLE client_profiles (
+		id CHAR(36) PRIMARY KEY,
+		user_id CHAR(36) NOT NULL,
+		total_spent INTEGER NOT NULL DEFAULT 0
+	)`).Error; err != nil {
+		t.Fatalf("creating client_profiles table: %v", err)
+	}
+
 	originalDB := database.DB
 	database.DB = db
 	defer func() { database.DB = originalDB }()
 
-	settings := models.PlatformSettings{
+	stripeRequestCount := 0
+	stripeServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		stripeRequestCount++
+		if r.URL.Path != "/v1/refunds" {
+			t.Errorf("Stripe path = %q, want /v1/refunds", r.URL.Path)
+		}
+		if got := r.Header.Get("Idempotency-Key"); got == "" {
+			t.Error("Stripe request is missing its idempotency key")
+		}
+		if err := r.ParseForm(); err != nil {
+			t.Errorf("parsing Stripe request: %v", err)
+		}
+		if got := r.Form.Get("amount"); got != "13000" {
+			t.Errorf("Stripe refund amount = %q, want 13000 cents", got)
+		}
+		if got := r.Form.Get("payment_intent"); got != "pi_cancel_test" {
+			t.Errorf("Stripe payment_intent = %q, want pi_cancel_test", got)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"id":"re_cancel_test"}`)
+	}))
+	defer stripeServer.Close()
+
+	originalStripeAPIBase := stripeAPIBase
+	stripeAPIBase = stripeServer.URL + "/v1"
+	defer func() { stripeAPIBase = originalStripeAPIBase }()
+	originalAppConfig := config.App
+	config.App = &config.Config{}
+	config.App.StripeSecretKey = "sk_test_cancellation"
+	config.App.StripeCurrency = "eur"
+	defer func() { config.App = originalAppConfig }()
+
+	clientID := uuid.New()
+	if err := db.Exec("INSERT INTO users (id, email, full_name, role) VALUES (?, ?, ?, ?)", clientID, "cancel-test@example.com", "Cancel Test", string(models.RoleClient)).Error; err != nil {
+		t.Fatalf("creating client: %v", err)
+	}
+	if err := db.Exec("INSERT INTO client_profiles (id, user_id, total_spent) VALUES (?, ?, ?)", uuid.New(), clientID, 200).Error; err != nil {
+		t.Fatalf("creating client profile: %v", err)
+	}
+	platformSettings := models.PlatformSettings{
+		Timezone:                     "UTC",
+		Currency:                     "EUR",
 		EarlyCancellationWindowHours: 24,
-		EarlyCancellationFeeAmount:   "10.00",
-		LateCancellationWindowHours:  6,
-		LateCancellationFeeAmount:    "20.00",
-		WaiveFirstCancellation:       true,
+		EarlyCancellationFeeAmount:   "50.00",
+		LateCancellationWindowHours:  2000,
+		LateCancellationFeeAmount:    "70.00",
+		WaiveFirstCancellation:       false,
 	}
-	if err := db.Create(&settings).Error; err != nil {
-		t.Fatalf("creating settings: %v", err)
+	if err := db.Create(&platformSettings).Error; err != nil {
+		t.Fatalf("creating platform settings: %v", err)
 	}
-
-	booking := &models.Booking{
-		ID:            uuid.New(),
-		ClientID:      uuid.New(),
-		Status:        string(dto.BookingStatusConfirmed),
-		ScheduledDate: time.Now().Add(3 * time.Hour),
-		ScheduledTime: "10:00",
-		TotalPrice:    10000,
+	if err := db.Model(&models.PlatformSettings{}).Where("id = ?", platformSettings.ID).Update("waive_first_cancellation", false).Error; err != nil {
+		t.Fatalf("disabling first-cancellation waiver for test: %v", err)
 	}
 
-	canCancel, status, refundAmount, feeDeducted, _, err := EvaluateCancellation(booking)
+	paymentID := uuid.New()
+	paymentIntentID := "pi_cancel_test"
+	if err := db.Create(&models.Payment{
+		ID: paymentID, BookingID: uuid.New(), ClientID: clientID, Amount: 200,
+		Status: PaymentStatusHeld, Provider: "stripe", StripePaymentIntentID: &paymentIntentID,
+	}).Error; err != nil {
+		t.Fatalf("creating payment: %v", err)
+	}
+	var payment models.Payment
+	if err := db.First(&payment, "id = ?", paymentID).Error; err != nil {
+		t.Fatalf("loading payment: %v", err)
+	}
+
+	scheduledAt := time.Now().UTC().Add(2002 * time.Hour)
+	booking := models.Booking{
+		ID: uuid.New(), ClientID: clientID, ServiceID: uuid.New(), AddressID: uuid.New(),
+		Status: string(dto.BookingStatusConfirmed), ScheduledDate: time.Date(scheduledAt.Year(), scheduledAt.Month(), scheduledAt.Day(), 0, 0, 0, 0, time.UTC),
+		ScheduledTime: scheduledAt.Format("15:04"), Frequency: "one_time", BasePrice: 200, TotalPrice: 200, PaymentID: &payment.ID,
+	}
+	if err := db.Create(&booking).Error; err != nil {
+		t.Fatalf("creating booking: %v", err)
+	}
+	if err := db.Model(&payment).Update("booking_id", booking.ID).Error; err != nil {
+		t.Fatalf("linking payment to booking: %v", err)
+	}
+	refund, err := CancelBooking(clientID, booking.ID, "schedule changed")
 	if err != nil {
-		t.Fatalf("EvaluateCancellation() error = %v", err)
+		t.Fatalf("CancelBooking() error = %v", err)
 	}
-	if !canCancel {
-		t.Fatal("EvaluateCancellation() should allow cancellation")
+	if refund.Amount != 130 || refund.FeeDeducted != 70 || refund.Status != "processed" {
+		t.Fatalf("refund = (amount %d, fee %d, status %q), want (130, 70, processed)", refund.Amount, refund.FeeDeducted, refund.Status)
 	}
-	if status != string(dto.BookingStatusCancelledFullRefund) {
-		t.Fatalf("EvaluateCancellation() status = %q, want %q", status, string(dto.BookingStatusCancelledFullRefund))
+	if refund.StripeRefundID == nil || *refund.StripeRefundID != "re_cancel_test" {
+		t.Fatalf("Stripe refund id = %#v, want re_cancel_test", refund.StripeRefundID)
 	}
-	if refundAmount != 10000 {
-		t.Fatalf("EvaluateCancellation() refundAmount = %d, want 10000", refundAmount)
+	if stripeRequestCount != 1 {
+		t.Fatalf("Stripe refund requests = %d, want 1", stripeRequestCount)
 	}
-	if feeDeducted != 0 {
-		t.Fatalf("EvaluateCancellation() feeDeducted = %d, want 0", feeDeducted)
+
+	var savedBooking models.Booking
+	if err := db.First(&savedBooking, "id = ?", booking.ID).Error; err != nil {
+		t.Fatalf("loading cancelled booking: %v", err)
+	}
+	if savedBooking.Status != string(dto.BookingStatusCancelledWithFee) {
+		t.Fatalf("booking status = %q, want %q", savedBooking.Status, string(dto.BookingStatusCancelledWithFee))
+	}
+	var notifications []models.Notification
+	if err := db.Where("user_id = ? AND event_type = ?", clientID, models.EventBookingCancelled).Find(&notifications).Error; err != nil {
+		t.Fatalf("loading cancellation notification: %v", err)
+	}
+	if len(notifications) != 1 || !strings.Contains(notifications[0].Body, "130 EUR") {
+		t.Fatalf("cancellation notifications = %#v, want one message with the 130 EUR refund", notifications)
+	}
+
+	if _, err := CancelBooking(clientID, booking.ID, "replay"); err == nil {
+		t.Fatal("replayed cancellation should be rejected")
+	}
+	if stripeRequestCount != 1 {
+		t.Fatalf("Stripe refund requests after replay = %d, want 1", stripeRequestCount)
 	}
 }

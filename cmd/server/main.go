@@ -37,6 +37,7 @@ func main() {
 	services.StartPayoutScheduler(0)
 	services.StartBookingExpirySweeper(0)
 	services.StartRecurringAutoFundScheduler(0)
+	services.StartUnassignedBookingReminderScheduler(0)
 
 	// 4. Setup Gin router
 	engine := gin.Default()

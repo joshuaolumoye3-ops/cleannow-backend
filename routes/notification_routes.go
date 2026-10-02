@@ -12,6 +12,7 @@ func RegisterNotificationRoutes(rg *gin.RouterGroup) {
 	notifGroup.Use(middleware.AuthMiddleware())
 	{
 		notifGroup.GET("", controllers.GetNotifications)
+		notifGroup.POST("/push-token", controllers.RegisterPushToken)
 		notifGroup.PUT("/read-all", controllers.MarkAllNotificationsRead)
 		notifGroup.PUT("/:id/read", controllers.MarkNotificationRead)
 	}

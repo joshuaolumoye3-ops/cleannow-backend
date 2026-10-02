@@ -18,6 +18,7 @@ import (
 	// Europe/Berlin (UTC+1/+2), so "9am today" was being compared against
 	// a UTC "now" 1-2 hours ahead of real local time.
 
+	"github.com/cleaners/cleannow-backend/config"
 	"github.com/cleaners/cleannow-backend/database"
 	"github.com/cleaners/cleannow-backend/dto"
 	"github.com/cleaners/cleannow-backend/models"
@@ -1348,12 +1349,25 @@ func ModifyBooking(clientID, bookingID uuid.UUID, req dto.ModifyBookingRequest) 
 		return nil, err
 	}
 
-	revisionTime, err := combineScheduledDateTime(booking.ScheduledDate, booking.ScheduledTime)
+	platformSettings, err := GetPlatformSettings()
 	if err != nil {
 		return nil, err
 	}
-	if time.Until(revisionTime) < 24*time.Hour {
+	loc := businessLocationFor(platformSettings)
+	now := time.Now().In(loc)
+	revisionTime, err := scheduledTimeInLocation(booking.ScheduledDate, booking.ScheduledTime, loc)
+	if err != nil {
+		return nil, err
+	}
+	isOverdueUnassignedReschedule := revisionTime.Before(now) && booking.CleanerID == nil && isReschedulableUnassignedBookingStatus(booking.Status)
+	if isOverdueUnassignedReschedule {
+		if req.ScheduledDate == nil && req.CustomDates == nil {
+			return nil, errors.New("an overdue unassigned booking must be moved to a future date")
+		}
+	} else if now.Sub(revisionTime) < 0 && revisionTime.Sub(now) < 24*time.Hour {
 		return nil, errors.New("booking may only be modified more than 24 hours before scheduled time")
+	} else if revisionTime.Before(now) {
+		return nil, errors.New("overdue bookings can only be rescheduled when no cleaner is assigned and the booking is still active")
 	}
 
 	updates := map[string]interface{}{}
@@ -1393,11 +1407,11 @@ func ModifyBooking(clientID, bookingID uuid.UUID, req dto.ModifyBookingRequest) 
 		}
 		futureDates := make([]string, 0, len(normalized))
 		for _, value := range normalized {
-			customDate, err := time.Parse("2006-01-02", value)
+			_, err := time.Parse("2006-01-02", value)
 			if err != nil {
 				return nil, err
 			}
-			if customDate.Before(time.Now().In(businessLocationFor(nil)).Truncate(24 * time.Hour)) {
+			if value < now.Format("2006-01-02") {
 				continue
 			}
 			futureDates = append(futureDates, value)
@@ -1411,8 +1425,77 @@ func ModifyBooking(clientID, bookingID uuid.UUID, req dto.ModifyBookingRequest) 
 		}
 	}
 
+	if isOverdueUnassignedReschedule {
+		candidateDate := booking.ScheduledDate
+		if value, ok := updates["scheduled_date"].(time.Time); ok {
+			candidateDate = value
+		}
+		candidateTime := booking.ScheduledTime
+		if value, ok := updates["scheduled_time"].(string); ok {
+			candidateTime = value
+		}
+		if booking.Frequency == "custom" {
+			customDates, ok := updates["custom_dates"].(string)
+			if !ok {
+				return nil, errors.New("custom_dates are required to reschedule an overdue custom booking")
+			}
+			parsedDates, err := parseBookingCustomDates(customDates)
+			if err != nil {
+				return nil, err
+			}
+			for _, dateValue := range parsedDates {
+				customDate, err := time.Parse("2006-01-02", dateValue)
+				if err != nil {
+					return nil, err
+				}
+				if err := validateBookingSchedule(customDate, candidateTime, platformSettings); err != nil {
+					return nil, err
+				}
+			}
+			firstDate, err := time.Parse("2006-01-02", parsedDates[0])
+			if err != nil {
+				return nil, err
+			}
+			candidateDate = firstDate
+		} else if err := validateBookingSchedule(candidateDate, candidateTime, platformSettings); err != nil {
+			return nil, err
+		}
+		candidateAt, err := scheduledTimeInLocation(candidateDate, candidateTime, loc)
+		if err != nil {
+			return nil, err
+		}
+		if !candidateAt.After(now) {
+			return nil, errors.New("rescheduled date and time must be in the future")
+		}
+	}
+
 	if len(updates) > 0 {
-		if err := database.DB.Model(booking).Updates(updates).Error; err != nil {
+		if isOverdueUnassignedReschedule {
+			err := database.DB.Transaction(func(tx *gorm.DB) error {
+				var locked models.Booking
+				if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND client_id = ?", booking.ID, clientID).First(&locked).Error; err != nil {
+					return errors.New("booking not found")
+				}
+				if locked.CleanerID != nil || !isReschedulableUnassignedBookingStatus(locked.Status) {
+					return errors.New("booking can no longer be rescheduled because it is assigned or inactive")
+				}
+				if err := tx.Model(&locked).Updates(updates).Error; err != nil {
+					return fmt.Errorf("updating booking: %w", err)
+				}
+				if err := tx.Model(&models.BookingNotification{}).
+					Where("booking_id = ? AND status = ?", locked.ID, "sent").
+					Updates(map[string]interface{}{"status": "expired_superseded", "responded_at": time.Now()}).Error; err != nil {
+					return fmt.Errorf("superseding old cleaner offers: %w", err)
+				}
+				if locked.Status != string(dto.BookingStatusMatching) {
+					return TransitionBookingStatus(tx, &locked, string(dto.BookingStatusMatching), "client rescheduled overdue unassigned booking", "client")
+				}
+				return nil
+			})
+			if err != nil {
+				return nil, err
+			}
+		} else if err := database.DB.Model(booking).Updates(updates).Error; err != nil {
 			return nil, fmt.Errorf("updating booking: %w", err)
 		}
 	}
@@ -1422,8 +1505,30 @@ func ModifyBooking(clientID, bookingID uuid.UUID, req dto.ModifyBookingRequest) 
 			return nil, err
 		}
 	}
+	if isOverdueUnassignedReschedule {
+		if _, err := TriggerMatchingEngine(booking.ID); err != nil {
+			log.Printf("[booking_modify] matching retry failed for rescheduled booking=%s: %v", booking.ID, err)
+		}
+	}
 
 	return GetBookingDetail(clientID, booking.ID)
+}
+
+func isReschedulableUnassignedBookingStatus(status string) bool {
+	switch status {
+	case string(dto.BookingStatusPaymentHeld), string(dto.BookingStatusMatching), string(dto.BookingStatusNotified), string(dto.BookingStatusUnassignedAdminEsc), string(dto.BookingStatusConfirmed):
+		return true
+	default:
+		return false
+	}
+}
+
+func scheduledTimeInLocation(date time.Time, scheduledTime string, location *time.Location) (time.Time, error) {
+	parsedTime, err := time.Parse("15:04", strings.TrimSpace(scheduledTime))
+	if err != nil {
+		return time.Time{}, errors.New("scheduled_time must be in HH:MM format")
+	}
+	return time.Date(date.Year(), date.Month(), date.Day(), parsedTime.Hour(), parsedTime.Minute(), 0, 0, location), nil
 }
 
 // addExtrasToBooking appends new extras to a booking without ever removing or
@@ -1767,54 +1872,131 @@ func SubmitRefundAccountDetails(clientID, bookingID uuid.UUID, accountDetails st
 }
 
 func CancelBooking(clientID, bookingID uuid.UUID, reason string) (*models.Refund, error) {
-	booking, err := getBookingForClient(clientID, bookingID)
-	if err != nil {
-		return nil, err
-	}
-
 	normalizedReason := normalizeCancellationReason(reason)
 	if normalizedReason == "" {
 		return nil, errors.New("cancellation reason is required")
 	}
-
-	canCancel, newStatus, refundAmount, feeDeducted, cancellationReason, err := EvaluateCancellation(booking)
-	if err != nil {
-		return nil, err
-	}
-	if !canCancel {
-		return nil, errors.New(cancellationReason)
+	if len(normalizedReason) > 1000 {
+		return nil, errors.New("cancellation reason must be 1000 characters or fewer")
 	}
 
 	var refund *models.Refund
-	err = database.DB.Transaction(func(tx *gorm.DB) error {
-		if err := TransitionBookingStatus(tx, booking, newStatus, normalizedReason, "client"); err != nil {
+	err := database.DB.Transaction(func(tx *gorm.DB) error {
+		var booking models.Booking
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND client_id = ?", bookingID, clientID).First(&booking).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return errors.New("booking not found")
+			}
 			return err
 		}
-
-		refund = &models.Refund{
-			BookingID:   booking.ID,
-			PaymentID:   uuid.Nil,
-			Amount:      refundAmount,
-			FeeDeducted: feeDeducted,
-			Reason:      normalizedReason,
-			Status:      "pending",
+		if !cancellationStatusEligible(booking.Status) {
+			return errors.New(cancellationStatusReason(booking.Status))
 		}
-		if booking.PaymentID != nil {
-			refund.PaymentID = *booking.PaymentID
-		}
-		if refund.PaymentID == uuid.Nil {
+		if booking.PaymentID == nil {
 			return errors.New("no payment found to refund")
+		}
+
+		var payment models.Payment
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND booking_id = ? AND client_id = ?", *booking.PaymentID, booking.ID, clientID).First(&payment).Error; err != nil {
+			return fmt.Errorf("loading booking payment: %w", err)
+		}
+		if payment.Provider != "stripe" {
+			return errors.New("automatic cancellation refunds are only supported for Stripe payments")
+		}
+		if payment.Status != PaymentStatusHeld && payment.Status != PaymentStatusCaptured {
+			return errors.New("booking payment is not in a refundable state")
+		}
+		if payment.Amount <= 0 {
+			return errors.New("booking payment has no refundable amount")
+		}
+
+		var existingRefunds int64
+		if err := tx.Model(&models.Refund{}).Where("payment_id = ? AND status IN ?", payment.ID, []string{"pending", "processed"}).Count(&existingRefunds).Error; err != nil {
+			return fmt.Errorf("checking existing refunds: %w", err)
+		}
+		if existingRefunds > 0 {
+			return errors.New("a refund has already been requested or processed for this payment")
+		}
+
+		var user models.User
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&user, "id = ?", clientID).Error; err != nil {
+			return fmt.Errorf("locking client cancellation record: %w", err)
+		}
+		settings, err := FetchOrCreatePlatformSettings(tx)
+		if err != nil {
+			return fmt.Errorf("loading cancellation settings: %w", err)
+		}
+		var priorCancellations int64
+		if err := tx.Model(&models.Booking{}).
+			Where("client_id = ? AND id != ?", clientID, booking.ID).
+			Where("status IN ?", []string{string(dto.BookingStatusCancelledFullRefund), string(dto.BookingStatusCancelledWithFee)}).
+			Count(&priorCancellations).Error; err != nil {
+			return fmt.Errorf("checking first-cancellation eligibility: %w", err)
+		}
+
+		canCancel, newStatus, refundAmount, feeDeducted, cancellationReason, err := evaluateCancellationPolicy(&booking, payment.Amount, settings, time.Now(), priorCancellations == 0)
+		if err != nil {
+			return err
+		}
+		if !canCancel {
+			return errors.New(cancellationReason)
+		}
+
+		if refundAmount > 0 {
+			if config.App.StripeSecretKey == "" {
+				return errors.New("Stripe refunds are unavailable because Stripe is not configured")
+			}
+			paymentIntentID := ""
+			if payment.StripePaymentIntentID != nil {
+				paymentIntentID = strings.TrimSpace(*payment.StripePaymentIntentID)
+			}
+			if paymentIntentID == "" && payment.ProviderReference != nil {
+				paymentIntentID = strings.TrimSpace(*payment.ProviderReference)
+			}
+			if paymentIntentID == "" {
+				return errors.New("Stripe payment intent is missing; refund cannot be processed")
+			}
+			idempotencyKey := fmt.Sprintf("booking-cancel-%s-%s", booking.ID, payment.ID)
+			stripeRefundID, err := CreateStripeRefundWithIdempotencyKey(paymentIntentID, refundAmount, config.App.StripeCurrency, map[string]string{
+				"booking_id":  booking.ID.String(),
+				"refund_type": "client_cancellation",
+			}, idempotencyKey)
+			if err != nil {
+				return fmt.Errorf("Stripe refund failed; booking was not cancelled: %w", err)
+			}
+			refund = &models.Refund{
+				BookingID:      booking.ID,
+				PaymentID:      payment.ID,
+				Amount:         refundAmount,
+				FeeDeducted:    feeDeducted,
+				Reason:         normalizedReason,
+				Status:         "processed",
+				StripeRefundID: &stripeRefundID,
+			}
+		} else {
+			refund = &models.Refund{
+				BookingID:   booking.ID,
+				PaymentID:   payment.ID,
+				Amount:      0,
+				FeeDeducted: feeDeducted,
+				Reason:      normalizedReason,
+				Status:      "processed",
+			}
+		}
+
+		if err := TransitionBookingStatus(tx, &booking, newStatus, normalizedReason, "client"); err != nil {
+			return err
 		}
 		if err := tx.Create(refund).Error; err != nil {
 			return err
 		}
-
-		// A cancelled booking should never count toward the client's
-		// lifetime spend, fee or no fee — reverse the full amount that was
-		// added when the payment was originally captured (CancelBooking is
-		// only reachable from post-payment statuses, so this amount was
-		// always actually added).
-		if err := decrementClientTotalSpent(tx, booking.ClientID, booking.TotalPrice); err != nil {
+		if refundAmount >= payment.Amount {
+			payment.Status = PaymentStatusRefunded
+			if err := tx.Save(&payment).Error; err != nil {
+				return err
+			}
+		}
+		if err := decrementClientTotalSpent(tx, booking.ClientID, payment.Amount); err != nil {
 			return err
 		}
 		return nil
@@ -1824,6 +2006,31 @@ func CancelBooking(clientID, bookingID uuid.UUID, reason string) (*models.Refund
 		return nil, fmt.Errorf("cancelling booking: %w", err)
 	}
 
+	settings, settingsErr := GetPlatformSettings()
+	currency := "EUR"
+	if settingsErr == nil && strings.TrimSpace(settings.Currency) != "" {
+		currency = strings.ToUpper(settings.Currency)
+	}
+	body := fmt.Sprintf("Your booking was successfully cancelled. A refund of %d %s has been initiated to your original payment method. Your bank may take several business days to post it.", refund.Amount, currency)
+	if refund.Amount == 0 {
+		body = fmt.Sprintf("Your booking was successfully cancelled. No refund is due because the cancellation fee was %d %s.", refund.FeeDeducted, currency)
+	}
+	if err := DispatchNotification(DispatchParams{
+		UserID:    clientID.String(),
+		EventType: models.EventBookingCancelled,
+		Title:     "Booking cancelled",
+		Body:      body,
+		Data: map[string]interface{}{
+			"booking_id":    bookingID.String(),
+			"refund_id":     refund.ID.String(),
+			"refund_amount": refund.Amount,
+			"fee_deducted":  refund.FeeDeducted,
+			"currency":      currency,
+			"refund_status": refund.Status,
+		},
+	}, nil); err != nil {
+		log.Printf("[booking_cancel] cancellation notification failed for booking=%s: %v", bookingID, err)
+	}
 	return refund, nil
 }
 

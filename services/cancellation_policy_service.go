@@ -13,95 +13,133 @@ import (
 	"github.com/google/uuid"
 )
 
-// EvaluateCancellation determines whether a booking may be cancelled and which status it should use.
-// The policy is intentionally simple here; a real product would make this configurable.
+// EvaluateCancellation determines whether a booking may be cancelled and which fee/refund policy applies.
 func EvaluateCancellation(booking *models.Booking) (canCancel bool, cancelStatus string, refundAmount int64, feeDeducted int64, reason string, err error) {
-	if booking.Status == string(dto.BookingStatusInProgress) || booking.Status == string(dto.BookingStatusCompleted) || booking.Status == string(dto.BookingStatusReviewed) {
-		return false, "", 0, 0, "booking cannot be cancelled at this stage", nil
-	}
-
-	if booking.Status != string(dto.BookingStatusPaymentHeld) && booking.Status != string(dto.BookingStatusMatching) && booking.Status != string(dto.BookingStatusConfirmed) {
-		return false, "", 0, 0, "booking is not eligible for client cancellation", nil
-	}
-
-	scheduledAt, err := combineScheduledDateTime(booking.ScheduledDate, booking.ScheduledTime)
-	if err != nil {
-		return false, "", 0, 0, "invalid scheduled time", err
-	}
-
-	timeUntil := scheduledAt.Sub(time.Now())
 	settings, err := FetchOrCreatePlatformSettings(nil)
 	if err != nil {
 		return false, "", 0, 0, "failed to load cancellation settings", err
 	}
 
-	fullRefundHours := resolveCancellationWindowHours(settings.CancellationFullRefundHours, settings.EarlyCancellationWindowHours, settings.FreeCancellationWindowHours, 24)
-	earlyWindowHours := resolveCancellationWindowHours(settings.EarlyCancellationWindowHours, settings.FreeCancellationWindowHours, settings.CancellationFullRefundHours, fullRefundHours)
-	lateWindowHours := resolveCancellationWindowHours(settings.LateCancellationWindowHours, earlyWindowHours, fullRefundHours, 6)
-	if lateWindowHours > earlyWindowHours {
-		lateWindowHours = earlyWindowHours
+	if !cancellationStatusEligible(booking.Status) {
+		return false, "", 0, 0, cancellationStatusReason(booking.Status), nil
 	}
 
-	if settings.WaiveFirstCancellation && isFirstCancellationForClient(booking.ClientID, booking.ID) {
-		return true, string(dto.BookingStatusCancelledFullRefund), booking.TotalPrice, 0,
-			"full refund - waived first cancellation fee", nil
+	if booking.PaymentID == nil {
+		return false, "", 0, 0, "no payment found to refund", nil
 	}
 
-	fullRefundCutoff := time.Duration(fullRefundHours) * time.Hour
-	if timeUntil > fullRefundCutoff {
-		return true, string(dto.BookingStatusCancelledFullRefund), booking.TotalPrice, 0,
-			fmt.Sprintf("full refund - cancelled >%dh before scheduled time", fullRefundHours), nil
+	var payment models.Payment
+	if err := database.DB.First(&payment, "id = ? AND booking_id = ? AND client_id = ?", *booking.PaymentID, booking.ID, booking.ClientID).Error; err != nil {
+		return false, "", 0, 0, "failed to load booking payment", err
+	}
+	if err := validateCancellationPayment(payment); err != nil {
+		return false, "", 0, 0, err.Error(), nil
 	}
 
-	earlyFeeAmount := parseCancellationFeeAmount(settings.EarlyCancellationFeeAmount)
-	lateFeeAmount := parseCancellationFeeAmount(settings.LateCancellationFeeAmount)
-	if earlyFeeAmount < 0 {
-		earlyFeeAmount = 0
+	firstCancellation, err := isFirstCancellationForClient(booking.ClientID, booking.ID)
+	if err != nil {
+		return false, "", 0, 0, "failed to verify first-cancellation eligibility", err
 	}
-	if lateFeeAmount < 0 {
-		lateFeeAmount = 0
-	}
-
-	if timeUntil > time.Duration(lateWindowHours)*time.Hour {
-		feeDeducted = earlyFeeAmount
-	} else {
-		feeDeducted = lateFeeAmount
-	}
-	if feeDeducted <= 0 && settings.CancellationLateFeePercent > 0 {
-		feeDeducted = int64(math.Round(float64(booking.TotalPrice) * settings.CancellationLateFeePercent))
-	}
-	if feeDeducted < 0 {
-		feeDeducted = 0
-	}
-	refundAmount = booking.TotalPrice - feeDeducted
-	if refundAmount < 0 {
-		refundAmount = 0
-	}
-	return true, string(dto.BookingStatusCancelledWithFee), refundAmount, feeDeducted,
-		fmt.Sprintf("partial refund - cancelled within %dh of scheduled time", earlyWindowHours), nil
+	return evaluateCancellationPolicy(booking, payment.Amount, settings, time.Now(), firstCancellation)
 }
 
-func isFirstCancellationForClient(clientID, bookingID uuid.UUID) bool {
+func validateCancellationPayment(payment models.Payment) error {
+	if payment.Provider != "stripe" {
+		return fmt.Errorf("automatic cancellation refunds are only supported for Stripe payments")
+	}
+	if payment.Status != PaymentStatusHeld && payment.Status != PaymentStatusCaptured {
+		return fmt.Errorf("booking payment is not in a refundable state")
+	}
+	if payment.Amount <= 0 {
+		return fmt.Errorf("booking payment has no refundable amount")
+	}
+	return nil
+}
+
+func cancellationStatusEligible(status string) bool {
+	return status == string(dto.BookingStatusPaymentHeld) || status == string(dto.BookingStatusMatching) || status == string(dto.BookingStatusConfirmed)
+}
+
+func cancellationStatusReason(status string) string {
+	if status == string(dto.BookingStatusInProgress) || status == string(dto.BookingStatusCompleted) || status == string(dto.BookingStatusReviewed) {
+		return "booking cannot be cancelled at this stage"
+	}
+	return "booking is not eligible for client cancellation"
+}
+
+func evaluateCancellationPolicy(booking *models.Booking, paidAmount int64, settings *models.PlatformSettings, now time.Time, firstCancellation bool) (canCancel bool, cancelStatus string, refundAmount int64, feeDeducted int64, reason string, err error) {
+	if !cancellationStatusEligible(booking.Status) {
+		return false, "", 0, 0, cancellationStatusReason(booking.Status), nil
+	}
+	if paidAmount <= 0 {
+		return false, "", 0, 0, "booking has no refundable payment", nil
+	}
+	const maxCancellationWindowHours = 24 * 365 * 10
+	if settings.EarlyCancellationWindowHours < 0 || settings.EarlyCancellationWindowHours > maxCancellationWindowHours ||
+		settings.LateCancellationWindowHours < 0 || settings.LateCancellationWindowHours > maxCancellationWindowHours {
+		return false, "", 0, 0, "cancellation window settings are outside the supported range", nil
+	}
+
+	businessLocation := businessLocationFor(settings)
+	timeOfDay, err := time.Parse("15:04", strings.TrimSpace(booking.ScheduledTime))
+	if err != nil {
+		return false, "", 0, 0, "invalid scheduled time", err
+	}
+	scheduledAt := time.Date(booking.ScheduledDate.Year(), booking.ScheduledDate.Month(), booking.ScheduledDate.Day(), timeOfDay.Hour(), timeOfDay.Minute(), 0, 0, businessLocation)
+	timeUntil := scheduledAt.Sub(now)
+
+	if settings.WaiveFirstCancellation && firstCancellation {
+		return true, string(dto.BookingStatusCancelledFullRefund), paidAmount, 0, "first cancellation fee waived", nil
+	}
+
+	earlyFeeAmount, err := parseCancellationFeeAmountStrict(settings.EarlyCancellationFeeAmount)
+	if err != nil {
+		return false, "", 0, 0, "invalid early cancellation fee setting", err
+	}
+	lateFeeAmount, err := parseCancellationFeeAmountStrict(settings.LateCancellationFeeAmount)
+	if err != nil {
+		return false, "", 0, 0, "invalid late cancellation fee setting", err
+	}
+
+	earlyWindow := time.Duration(settings.EarlyCancellationWindowHours) * time.Hour
+	lateWindow := time.Duration(settings.LateCancellationWindowHours) * time.Hour
+	if lateWindow > earlyWindow {
+		switch {
+		case timeUntil <= earlyWindow:
+			feeDeducted = earlyFeeAmount
+		case timeUntil > lateWindow:
+			feeDeducted = lateFeeAmount
+		}
+	} else {
+		switch {
+		case timeUntil <= lateWindow:
+			feeDeducted = lateFeeAmount
+		case timeUntil <= earlyWindow:
+			feeDeducted = earlyFeeAmount
+		}
+	}
+	if feeDeducted > paidAmount {
+		feeDeducted = paidAmount
+	}
+	refundAmount = paidAmount - feeDeducted
+	status := string(dto.BookingStatusCancelledFullRefund)
+	if feeDeducted > 0 {
+		status = string(dto.BookingStatusCancelledWithFee)
+	}
+	return true, status, refundAmount, feeDeducted, fmt.Sprintf("cancellation fee of %d applied", feeDeducted), nil
+}
+
+func isFirstCancellationForClient(clientID, bookingID uuid.UUID) (bool, error) {
 	var count int64
 	err := database.DB.Model(&models.Booking{}).
 		Where("client_id = ?", clientID).
 		Where("id != ?", bookingID).
-		Where("status IN ?", []string{string(dto.BookingStatusCancelledFullRefund), string(dto.BookingStatusCancelledWithFee), string(dto.BookingStatusBookingExpired)}).
+		Where("status IN ?", []string{string(dto.BookingStatusCancelledFullRefund), string(dto.BookingStatusCancelledWithFee)}).
 		Count(&count).Error
-	return err == nil && count == 0
-}
-
-func resolveCancellationWindowHours(primary, fallbackOne, fallbackTwo, defaultValue int) int {
-	if primary > 0 {
-		return primary
+	if err != nil {
+		return false, err
 	}
-	if fallbackOne > 0 {
-		return fallbackOne
-	}
-	if fallbackTwo > 0 {
-		return fallbackTwo
-	}
-	return defaultValue
+	return count == 0, nil
 }
 
 // parseCancellationFeeAmount parses a currency string from platform settings
@@ -116,15 +154,23 @@ func resolveCancellationWindowHours(primary, fallbackOne, fallbackTwo, defaultVa
 // totals, which silently zeroed out every late-cancellation fee (the refund
 // clamps to 0 once feeDeducted exceeds total_price). Do not multiply by 100 here.
 func parseCancellationFeeAmount(amount string) int64 {
-	normalized := strings.TrimSpace(amount)
-	if normalized == "" {
-		return 0
-	}
-	parsed, err := strconv.ParseFloat(normalized, 64)
+	parsed, err := parseCancellationFeeAmountStrict(amount)
 	if err != nil {
 		return 0
 	}
-	return int64(math.Round(parsed))
+	return parsed
+}
+
+func parseCancellationFeeAmountStrict(amount string) (int64, error) {
+	normalized := strings.TrimSpace(amount)
+	if normalized == "" {
+		return 0, nil
+	}
+	parsed, err := strconv.ParseFloat(normalized, 64)
+	if err != nil || math.IsNaN(parsed) || math.IsInf(parsed, 0) || parsed < 0 || parsed > 1_000_000_000 {
+		return 0, fmt.Errorf("amount must be finite, non-negative, and no greater than 1000000000")
+	}
+	return int64(parsed + 0.5), nil
 }
 
 func combineScheduledDateTime(date time.Time, scheduledTime string) (time.Time, error) {

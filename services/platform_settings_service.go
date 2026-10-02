@@ -3,6 +3,9 @@ package services
 import (
 	"errors"
 	"fmt"
+	"math"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/cleaners/cleannow-backend/database"
@@ -146,6 +149,10 @@ func GetPlatformSettings() (*models.PlatformSettings, error) {
 }
 
 func UpdatePlatformSettings(req PlatformSettingsUpdateRequest) (*models.PlatformSettings, error) {
+	if err := validateCancellationPolicySettings(req); err != nil {
+		return nil, err
+	}
+
 	settings, err := FetchOrCreatePlatformSettings(nil)
 	if err != nil {
 		return nil, err
@@ -318,4 +325,40 @@ func UpdatePlatformSettings(req PlatformSettingsUpdateRequest) (*models.Platform
 		return nil, err
 	}
 	return settings, nil
+}
+
+func validateCancellationPolicySettings(req PlatformSettingsUpdateRequest) error {
+	const maxCancellationWindowHours = 24 * 365 * 10
+	windows := []struct {
+		name  string
+		value *int
+	}{
+		{name: "early_cancellation_window_hours", value: req.EarlyCancellationWindowHours},
+		{name: "late_cancellation_window_hours", value: req.LateCancellationWindowHours},
+		{name: "free_cancellation_window_hours", value: req.FreeCancellationWindowHours},
+	}
+	for _, window := range windows {
+		if window.value != nil && (*window.value < 0 || *window.value > maxCancellationWindowHours) {
+			return fmt.Errorf("%s must be between 0 and %d hours", window.name, maxCancellationWindowHours)
+		}
+	}
+
+	amounts := []struct {
+		name  string
+		value *string
+	}{
+		{name: "early_cancellation_fee_amount", value: req.EarlyCancellationFeeAmount},
+		{name: "late_cancellation_fee_amount", value: req.LateCancellationFeeAmount},
+	}
+	for _, amount := range amounts {
+		if amount.value == nil {
+			continue
+		}
+		normalized := strings.TrimSpace(*amount.value)
+		parsed, err := strconv.ParseFloat(normalized, 64)
+		if err != nil || math.IsNaN(parsed) || math.IsInf(parsed, 0) || parsed < 0 || parsed > 1_000_000_000 {
+			return fmt.Errorf("%s must be a non-negative numeric amount no greater than 1000000000", amount.name)
+		}
+	}
+	return nil
 }

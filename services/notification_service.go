@@ -1,9 +1,12 @@
 package services
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
+	"net/http"
 	"strings"
 	"time"
 
@@ -12,6 +15,8 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
+
+var expoPushHTTPClient = &http.Client{Timeout: 8 * time.Second}
 
 type DispatchParams struct {
 	UserID    string                 `json:"user_id"`
@@ -62,7 +67,9 @@ func DispatchNotification(params DispatchParams, db *gorm.DB) error {
 	}
 
 	if settings.PushEnabled {
-		SendPushStub(params.UserID, params.Title, params.Body)
+		if err := SendPushNotification(params.UserID, params.Title, params.Body, params.Data); err != nil {
+			log.Printf("[notification] push delivery failed for user=%s: %v", params.UserID, err)
+		}
 	}
 	if settings.EmailEnabled {
 		SendEmailStub(params.UserID, params.Title, params.Body)
@@ -109,8 +116,96 @@ func FetchOrCreateNotificationSettings(userID string, db *gorm.DB) (*models.Noti
 	return &settings, nil
 }
 
-func SendPushStub(userID, title, body string) {
-	log.Printf("[PUSH STUB] user=%s title=%q body=%q", userID, title, body)
+func RegisterExpoPushDevice(userID, token string, db *gorm.DB) error {
+	if db == nil {
+		db = database.DB
+	}
+	if !strings.HasPrefix(token, "ExponentPushToken[") && !strings.HasPrefix(token, "ExpoPushToken[") {
+		return fmt.Errorf("invalid Expo push token")
+	}
+	if len(token) > 255 || !strings.HasSuffix(token, "]") {
+		return fmt.Errorf("invalid Expo push token")
+	}
+	userUUID, err := uuid.Parse(userID)
+	if err != nil {
+		return err
+	}
+	var user models.User
+	if err := db.First(&user, "id = ?", userUUID).Error; err != nil {
+		return err
+	}
+	device := models.PushDevice{UserID: userUUID, Token: token, Provider: "expo", IsActive: true}
+	return db.Where("token = ?", token).Assign(models.PushDevice{UserID: userUUID, IsActive: true, Provider: "expo"}).FirstOrCreate(&device).Error
+}
+
+func SendPushNotification(userID, title, body string, data map[string]interface{}) error {
+	userUUID, err := uuid.Parse(userID)
+	if err != nil {
+		return err
+	}
+	var devices []models.PushDevice
+	if err := database.DB.Where("user_id = ? AND provider = ? AND is_active = ?", userUUID, "expo", true).Find(&devices).Error; err != nil {
+		return err
+	}
+	if len(devices) == 0 {
+		return nil
+	}
+
+	messages := make([]map[string]interface{}, 0, len(devices))
+	for _, device := range devices {
+		messages = append(messages, map[string]interface{}{
+			"to": device.Token, "title": title, "body": body, "data": data,
+			"sound": "default", "priority": "high",
+		})
+	}
+	var result struct {
+		Data []struct {
+			Status  string `json:"status"`
+			Message string `json:"message"`
+			Details struct {
+				Error string `json:"error"`
+			} `json:"details"`
+		} `json:"data"`
+	}
+	for start := 0; start < len(messages); start += 100 {
+		end := min(start+100, len(messages))
+		payload, err := json.Marshal(messages[start:end])
+		if err != nil {
+			return fmt.Errorf("encoding Expo push payload: %w", err)
+		}
+		req, err := http.NewRequest(http.MethodPost, "https://exp.host/--/api/v2/push/send", bytes.NewReader(payload))
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json")
+		resp, err := expoPushHTTPClient.Do(req)
+		if err != nil {
+			return fmt.Errorf("calling Expo push service: %w", err)
+		}
+		responseBody, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		resp.Body.Close()
+		if readErr != nil {
+			return fmt.Errorf("reading Expo push response: %w", readErr)
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return fmt.Errorf("Expo push service returned status %d", resp.StatusCode)
+		}
+		result.Data = nil
+		if err := json.Unmarshal(responseBody, &result); err != nil {
+			return fmt.Errorf("decoding Expo push response: %w", err)
+		}
+		for i, ticket := range result.Data {
+			if ticket.Status == "error" {
+				deviceIndex := start + i
+				if ticket.Details.Error == "DeviceNotRegistered" && deviceIndex < len(devices) {
+					_ = database.DB.Model(&models.PushDevice{}).Where("id = ?", devices[deviceIndex].ID).Update("is_active", false).Error
+				}
+				return fmt.Errorf("Expo push ticket failed: %s", ticket.Message)
+			}
+		}
+	}
+	return nil
 }
 
 func SendEmailStub(userID, title, body string) {

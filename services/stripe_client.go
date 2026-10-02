@@ -39,6 +39,10 @@ var stripeHTTPClient = &http.Client{Timeout: 20 * time.Second}
 // stripeDo performs an authenticated request against the Stripe API and
 // returns the decoded JSON body as a generic map.
 func stripeDo(method, path string, form url.Values) (map[string]interface{}, error) {
+	return stripeDoWithIdempotencyKey(method, path, form, "")
+}
+
+func stripeDoWithIdempotencyKey(method, path string, form url.Values, idempotencyKey string) (map[string]interface{}, error) {
 	secret := config.App.StripeSecretKey
 	if secret == "" {
 		return nil, errors.New("stripe is not configured (missing STRIPE_SECRET_KEY)")
@@ -62,6 +66,9 @@ func stripeDo(method, path string, form url.Values) (map[string]interface{}, err
 	// Stripe's documented server-side auth scheme.
 	req.SetBasicAuth(secret, "")
 	req.Header.Set("Stripe-Version", stripeAPIVersion)
+	if idempotencyKey != "" {
+		req.Header.Set("Idempotency-Key", idempotencyKey)
+	}
 	if method != http.MethodGet {
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	}
@@ -270,6 +277,10 @@ func CreateStripeCheckoutSetupSession(customerID, successURL, cancelURL string, 
 }
 
 func CreateStripeRefund(paymentIntentID string, amount int64, currency string, metadata map[string]string) (string, error) {
+	return CreateStripeRefundWithIdempotencyKey(paymentIntentID, amount, currency, metadata, "")
+}
+
+func CreateStripeRefundWithIdempotencyKey(paymentIntentID string, amount int64, currency string, metadata map[string]string, idempotencyKey string) (string, error) {
 	if paymentIntentID == "" {
 		return "", errors.New("payment intent id is required")
 	}
@@ -289,7 +300,7 @@ func CreateStripeRefund(paymentIntentID string, amount int64, currency string, m
 		form.Set("metadata["+k+"]", v)
 	}
 
-	result, err := stripeDo(http.MethodPost, "/refunds", form)
+	result, err := stripeDoWithIdempotencyKey(http.MethodPost, "/refunds", form, idempotencyKey)
 	if err != nil {
 		return "", err
 	}

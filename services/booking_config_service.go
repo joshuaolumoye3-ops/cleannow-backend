@@ -2,11 +2,13 @@ package services
 
 import (
 	"errors"
+	"time"
 
 	"github.com/cleaners/cleannow-backend/database"
 	"github.com/cleaners/cleannow-backend/dto"
 	"github.com/cleaners/cleannow-backend/models"
 	"github.com/google/uuid"
+	"gorm.io/gorm"
 )
 
 // GetBookingConfig returns the client-facing subset of platform settings
@@ -52,9 +54,30 @@ func GetCancellationPreview(clientID, bookingID uuid.UUID) (*dto.CancellationPre
 		return nil, err
 	}
 
-	isFirst := isFirstCancellationForClient(booking.ClientID, booking.ID)
-
-	canCancel, _, _, feeDeducted, _, err := EvaluateCancellation(&booking)
+	isFirst, err := isFirstCancellationForClient(booking.ClientID, booking.ID)
+	if err != nil {
+		return nil, err
+	}
+	var paidAmount int64
+	if booking.PaymentID != nil {
+		var payment models.Payment
+		if err := database.DB.Where("id = ? AND booking_id = ? AND client_id = ?", *booking.PaymentID, booking.ID, clientID).First(&payment).Error; err == nil {
+			paidAmount = payment.Amount
+			if err := validateCancellationPayment(payment); err != nil {
+				return &dto.CancellationPreviewResponse{
+					WaiveFirstCancellation: settings.WaiveFirstCancellation,
+					IsFirstCancellation:    isFirst,
+					CanCancel:              false,
+					CancellationReason:     err.Error(),
+					PaidAmount:             paidAmount,
+					Currency:               settings.Currency,
+				}, nil
+			}
+		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, err
+		}
+	}
+	canCancel, _, refundAmount, feeDeducted, cancellationReason, err := evaluateCancellationPolicy(&booking, paidAmount, settings, time.Now(), isFirst)
 	if err != nil {
 		return nil, err
 	}
@@ -64,8 +87,14 @@ func GetCancellationPreview(clientID, bookingID uuid.UUID) (*dto.CancellationPre
 		IsFirstCancellation:      isFirst,
 		EarlyCancellationWindowH: settings.EarlyCancellationWindowHours,
 		EarlyCancellationFee:     parseSettingsAmount(settings.EarlyCancellationFeeAmount),
+		LateCancellationWindowH:  settings.LateCancellationWindowHours,
+		LateCancellationFee:      parseSettingsAmount(settings.LateCancellationFeeAmount),
+		CanCancel:                canCancel,
+		CancellationReason:       cancellationReason,
 		FeeApplies:               canCancel && feeDeducted > 0,
 		EstimatedFee:             feeDeducted,
+		PaidAmount:               paidAmount,
+		RefundAmount:             refundAmount,
 		Currency:                 settings.Currency,
 	}, nil
 }
