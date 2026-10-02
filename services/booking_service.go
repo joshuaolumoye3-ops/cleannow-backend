@@ -1361,6 +1361,13 @@ func ModifyBooking(clientID, bookingID uuid.UUID, req dto.ModifyBookingRequest) 
 	}
 	isScheduleChange := req.ScheduledDate != nil || req.ScheduledTime != nil || req.CustomDates != nil
 	if isScheduleChange {
+		paid, err := bookingHasSettledPayment(database.DB, booking)
+		if err != nil {
+			return nil, fmt.Errorf("checking booking payment before reschedule: %w", err)
+		}
+		if !paid {
+			return nil, errors.New("This booking has not been paid yet. Please complete payment before rescheduling it.")
+		}
 		if !isClientReschedulableBookingStatus(booking.Status) {
 			return nil, errors.New("booking can no longer be rescheduled after work has started or the booking has ended")
 		}
@@ -1482,6 +1489,13 @@ func ModifyBooking(clientID, bookingID uuid.UUID, req dto.ModifyBookingRequest) 
 			if !isClientReschedulableBookingStatus(locked.Status) {
 				return errors.New("booking can no longer be rescheduled after work has started or the booking has ended")
 			}
+			paid, err := bookingHasSettledPayment(tx, &locked)
+			if err != nil {
+				return fmt.Errorf("checking booking payment before reschedule: %w", err)
+			}
+			if !paid {
+				return errors.New("This booking has not been paid yet. Please complete payment before rescheduling it.")
+			}
 			assignedCleanerID = locked.CleanerID
 			if err := tx.Model(&locked).Updates(updates).Error; err != nil {
 				return fmt.Errorf("updating booking: %w", err)
@@ -1551,6 +1565,25 @@ func isClientReschedulableBookingStatus(status string) bool {
 	default:
 		return false
 	}
+}
+
+func bookingHasSettledPayment(db *gorm.DB, booking *models.Booking) (bool, error) {
+	if booking.PaymentID == nil {
+		return false, nil
+	}
+	var payment models.Payment
+	err := db.Where("id = ? AND booking_id = ? AND client_id = ?", *booking.PaymentID, booking.ID, booking.ClientID).First(&payment).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return isSettledPaymentStatus(payment.Status), nil
+}
+
+func isSettledPaymentStatus(status string) bool {
+	return status == PaymentStatusHeld || status == PaymentStatusCaptured
 }
 
 func scheduledTimeInLocation(date time.Time, scheduledTime string, location *time.Location) (time.Time, error) {

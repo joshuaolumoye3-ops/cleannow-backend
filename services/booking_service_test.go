@@ -84,6 +84,19 @@ func TestIsClientReschedulableBookingStatus(t *testing.T) {
 	}
 }
 
+func TestIsSettledPaymentStatus(t *testing.T) {
+	for _, status := range []string{PaymentStatusHeld, PaymentStatusCaptured} {
+		if !isSettledPaymentStatus(status) {
+			t.Errorf("payment status %q should allow rescheduling", status)
+		}
+	}
+	for _, status := range []string{PaymentStatusPending, PaymentStatusFailed, PaymentStatusRefunded, ""} {
+		if isSettledPaymentStatus(status) {
+			t.Errorf("payment status %q must not allow rescheduling", status)
+		}
+	}
+}
+
 func TestUnassignedBookingReminderDueWindow(t *testing.T) {
 	loc := time.UTC
 	now := time.Date(2026, time.October, 1, 12, 0, 0, 0, loc)
