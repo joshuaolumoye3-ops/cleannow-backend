@@ -9,6 +9,7 @@ import (
 
 const (
 	EventBookingCancelled                     = "booking_cancelled"
+	EventBookingScheduleChanged               = "booking_schedule_changed"
 	EventUnassignedBookingReminder            = "unassigned_booking_reminder"
 	EventBookingPaymentConfirmed              = "booking_payment_confirmed"
 	EventJobSuggestionReceived                = "job_suggestion_received"

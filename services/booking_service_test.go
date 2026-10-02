@@ -59,7 +59,7 @@ func TestNormalizeCancellationReason(t *testing.T) {
 	}
 }
 
-func TestIsReschedulableUnassignedBookingStatus(t *testing.T) {
+func TestIsClientReschedulableBookingStatus(t *testing.T) {
 	for _, status := range []string{
 		string(dto.BookingStatusPaymentHeld),
 		string(dto.BookingStatusMatching),
@@ -67,8 +67,8 @@ func TestIsReschedulableUnassignedBookingStatus(t *testing.T) {
 		string(dto.BookingStatusUnassignedAdminEsc),
 		string(dto.BookingStatusConfirmed),
 	} {
-		if !isReschedulableUnassignedBookingStatus(status) {
-			t.Errorf("status %q should be reschedulable when unassigned", status)
+		if !isClientReschedulableBookingStatus(status) {
+			t.Errorf("status %q should be reschedulable before work starts", status)
 		}
 	}
 	for _, status := range []string{
@@ -78,7 +78,7 @@ func TestIsReschedulableUnassignedBookingStatus(t *testing.T) {
 		string(dto.BookingStatusCompleted),
 		string(dto.BookingStatusCancelledFullRefund),
 	} {
-		if isReschedulableUnassignedBookingStatus(status) {
+		if isClientReschedulableBookingStatus(status) {
 			t.Errorf("status %q must not be reschedulable", status)
 		}
 	}

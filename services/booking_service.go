@@ -1359,15 +1359,18 @@ func ModifyBooking(clientID, bookingID uuid.UUID, req dto.ModifyBookingRequest) 
 	if err != nil {
 		return nil, err
 	}
-	isOverdueUnassignedReschedule := revisionTime.Before(now) && booking.CleanerID == nil && isReschedulableUnassignedBookingStatus(booking.Status)
-	if isOverdueUnassignedReschedule {
-		if req.ScheduledDate == nil && req.CustomDates == nil {
-			return nil, errors.New("an overdue unassigned booking must be moved to a future date")
+	isScheduleChange := req.ScheduledDate != nil || req.ScheduledTime != nil || req.CustomDates != nil
+	if isScheduleChange {
+		if !isClientReschedulableBookingStatus(booking.Status) {
+			return nil, errors.New("booking can no longer be rescheduled after work has started or the booking has ended")
 		}
-	} else if now.Sub(revisionTime) < 0 && revisionTime.Sub(now) < 24*time.Hour {
-		return nil, errors.New("booking may only be modified more than 24 hours before scheduled time")
+		if !revisionTime.Before(now) && revisionTime.Sub(now) < 24*time.Hour {
+			return nil, errors.New("booking may only be rescheduled more than 24 hours before scheduled time")
+		}
 	} else if revisionTime.Before(now) {
-		return nil, errors.New("overdue bookings can only be rescheduled when no cleaner is assigned and the booking is still active")
+		return nil, errors.New("overdue bookings must be moved to a future date")
+	} else if revisionTime.Sub(now) < 24*time.Hour {
+		return nil, errors.New("booking may only be modified more than 24 hours before scheduled time")
 	}
 
 	updates := map[string]interface{}{}
@@ -1425,7 +1428,7 @@ func ModifyBooking(clientID, bookingID uuid.UUID, req dto.ModifyBookingRequest) 
 		}
 	}
 
-	if isOverdueUnassignedReschedule {
+	if isScheduleChange {
 		candidateDate := booking.ScheduledDate
 		if value, ok := updates["scheduled_date"].(time.Time); ok {
 			candidateDate = value
@@ -1437,7 +1440,7 @@ func ModifyBooking(clientID, bookingID uuid.UUID, req dto.ModifyBookingRequest) 
 		if booking.Frequency == "custom" {
 			customDates, ok := updates["custom_dates"].(string)
 			if !ok {
-				return nil, errors.New("custom_dates are required to reschedule an overdue custom booking")
+				return nil, errors.New("custom_dates are required to reschedule a custom booking")
 			}
 			parsedDates, err := parseBookingCustomDates(customDates)
 			if err != nil {
@@ -1469,33 +1472,37 @@ func ModifyBooking(clientID, bookingID uuid.UUID, req dto.ModifyBookingRequest) 
 		}
 	}
 
-	if len(updates) > 0 {
-		if isOverdueUnassignedReschedule {
-			err := database.DB.Transaction(func(tx *gorm.DB) error {
-				var locked models.Booking
-				if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND client_id = ?", booking.ID, clientID).First(&locked).Error; err != nil {
-					return errors.New("booking not found")
-				}
-				if locked.CleanerID != nil || !isReschedulableUnassignedBookingStatus(locked.Status) {
-					return errors.New("booking can no longer be rescheduled because it is assigned or inactive")
-				}
-				if err := tx.Model(&locked).Updates(updates).Error; err != nil {
-					return fmt.Errorf("updating booking: %w", err)
-				}
+	var assignedCleanerID *uuid.UUID
+	if len(updates) > 0 && isScheduleChange {
+		err := database.DB.Transaction(func(tx *gorm.DB) error {
+			var locked models.Booking
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND client_id = ?", booking.ID, clientID).First(&locked).Error; err != nil {
+				return errors.New("booking not found")
+			}
+			if !isClientReschedulableBookingStatus(locked.Status) {
+				return errors.New("booking can no longer be rescheduled after work has started or the booking has ended")
+			}
+			assignedCleanerID = locked.CleanerID
+			if err := tx.Model(&locked).Updates(updates).Error; err != nil {
+				return fmt.Errorf("updating booking: %w", err)
+			}
+			if assignedCleanerID == nil {
 				if err := tx.Model(&models.BookingNotification{}).
 					Where("booking_id = ? AND status = ?", locked.ID, "sent").
 					Updates(map[string]interface{}{"status": "expired_superseded", "responded_at": time.Now()}).Error; err != nil {
 					return fmt.Errorf("superseding old cleaner offers: %w", err)
 				}
 				if locked.Status != string(dto.BookingStatusMatching) {
-					return TransitionBookingStatus(tx, &locked, string(dto.BookingStatusMatching), "client rescheduled overdue unassigned booking", "client")
+					return TransitionBookingStatus(tx, &locked, string(dto.BookingStatusMatching), "client rescheduled unassigned booking", "client")
 				}
-				return nil
-			})
-			if err != nil {
-				return nil, err
 			}
-		} else if err := database.DB.Model(booking).Updates(updates).Error; err != nil {
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+	} else if len(updates) > 0 {
+		if err := database.DB.Model(booking).Updates(updates).Error; err != nil {
 			return nil, fmt.Errorf("updating booking: %w", err)
 		}
 	}
@@ -1505,16 +1512,39 @@ func ModifyBooking(clientID, bookingID uuid.UUID, req dto.ModifyBookingRequest) 
 			return nil, err
 		}
 	}
-	if isOverdueUnassignedReschedule {
+	if isScheduleChange && assignedCleanerID == nil && booking.CleanerID == nil {
 		if _, err := TriggerMatchingEngine(booking.ID); err != nil {
 			log.Printf("[booking_modify] matching retry failed for rescheduled booking=%s: %v", booking.ID, err)
+		}
+	}
+	if isScheduleChange && assignedCleanerID != nil {
+		updatedDate := booking.ScheduledDate
+		if value, ok := updates["scheduled_date"].(time.Time); ok {
+			updatedDate = value
+		}
+		updatedTime := booking.ScheduledTime
+		if value, ok := updates["scheduled_time"].(string); ok {
+			updatedTime = value
+		}
+		if err := DispatchNotification(DispatchParams{
+			UserID:    assignedCleanerID.String(),
+			EventType: models.EventBookingScheduleChanged,
+			Title:     "Booking date updated",
+			Body:      fmt.Sprintf("The client updated the booking schedule to %s at %s. Please review the updated appointment.", updatedDate.Format("2006-01-02"), updatedTime),
+			Data: map[string]interface{}{
+				"booking_id":     booking.ID.String(),
+				"scheduled_date": updatedDate.Format("2006-01-02"),
+				"scheduled_time": updatedTime,
+			},
+		}, nil); err != nil {
+			log.Printf("[booking_modify] failed to notify assigned cleaner=%s for booking=%s: %v", assignedCleanerID, booking.ID, err)
 		}
 	}
 
 	return GetBookingDetail(clientID, booking.ID)
 }
 
-func isReschedulableUnassignedBookingStatus(status string) bool {
+func isClientReschedulableBookingStatus(status string) bool {
 	switch status {
 	case string(dto.BookingStatusPaymentHeld), string(dto.BookingStatusMatching), string(dto.BookingStatusNotified), string(dto.BookingStatusUnassignedAdminEsc), string(dto.BookingStatusConfirmed):
 		return true
