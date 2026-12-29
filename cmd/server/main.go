@@ -52,8 +52,8 @@ func main() {
 	routes.SetupRoutes(engine, hub)
 
 	// 6. Start server
-	log.Printf("[server] starting on :%s (env=%s)", config.App.Port, config.App.Env)
-	if err := engine.Run(":" + config.App.Port); err != nil {
+	log.Printf("[server] starting on 0.0.0.0:%s (env=%s)", config.App.Port, config.App.Env)
+	if err := engine.Run("0.0.0.0:" + config.App.Port); err != nil {
 		log.Fatalf("[server] failed to start: %v", err)
 	}
 }
